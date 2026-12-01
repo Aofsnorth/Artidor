@@ -106,4 +106,4 @@ jobs:
       - uses: github/codeql-action/init@1f8cacc39019c823a7cedf81adf1819b6deeb96c # v4
         with:
           languages: javascript-typescript
-      - uses: github/codeql-action/analyze@1f8cacc39019c823a7cedf81adf1819b6deeb96c # v4
+      - uses: github/codeql-action/analyze@394261f58ca899c6084b9e4e4e20d50ca22a19f7 # v4
