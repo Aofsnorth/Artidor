@@ -48,7 +48,7 @@
 ### Problem 001 — Audit alur "What's New" / Changelog
 
 * **Tanggal / waktu:** 2026-06-20 08:02 SEAST
-* **Status:** Disetujui oleh pengguna pada 2026-06-20 08:56 SEAST. Lingkup dikonfirmasi (lihat jawaban §8 di bawah). Audit belum dimulai. Tidak ada kode sumber yang disentuh.
+* **Status:** Audit read-only selesai pada 2026-12-04 08:05 WIB. Temuan ditulis inline di §9 di bawah. Tidak ada kode sumber `apps/` yang diubah dan `STATE.MD` tidak disentuh. Menunggu review pengguna sebelum mengusulkan fix kecil per-temuan.
 
 #### 1. Laporan Asli Pengguna
 
@@ -160,6 +160,50 @@ Pengguna menginginkan **audit read-only** dari permukaan "What's New" / changelo
 * **Answer = Dipecah**
 * **Q6. Stub mati.** `ChangelogNotification` dipertahankan sebagai komponen no-op `return null` tetapi masih diimpor dan di-render oleh dua halaman. Itu juga menulis ke localStorage key `last-seen-version` yang tidak ada dalam codebase yang membacanya. Apakah Anda ingin ini ditangani dalam problem ini, atau dipecah?
 * **Answer = Dipecah**
+
+#### 9. Temuan Audit Read-Only (2026-12-04)
+
+**Ringkasan Statistik & Peta Coupling Lintas-File:**
+
+* **Sistem A — "What's New" (per-perubahan, client-side):** `apps/web/src/lib/whats-new/feed.ts` (3.028 baris, **267 entri** dari `2026-06-16` s.d. `2026-11-11`; tag: `fix` 82, `feature` 78, `improvement` 74, `performance` 27, `security` 6; 0 duplikat ID, 0 pelanggaran urutan tanggal, 0 tanggal invalid, 1 ID lama non-standar `v0.0.1-beta-advanced-color` di indeks 218) → `apps/web/src/stores/whats-new-store.ts` (Zustand persist key `whats-new` via `apps/web/src/stores/browser-storage.ts`) → `apps/web/src/components/whats-new/whats-new-card.tsx` → hanya di-mount di `apps/web/src/app/page.tsx:36` (halaman landing, bukan editor).
+* **Sistem B — `/changelog` (per-release, server-side):** `apps/web/content-collections.ts` membaca `apps/web/src/lib/changelog/entries/*.md` (5 file: `0.0.1-beta.md`, `0.1.0.md`, `0.2.0.md`, `0.3.0.md`, `0.4.0.md`) → `apps/web/src/lib/changelog/utils.ts` → `apps/web/src/lib/changelog/components/release.tsx` → `apps/web/src/app/changelog/page.tsx` dan `apps/web/src/app/changelog/[version]/page.tsx`.
+* **Titik temu:** Hanya tautan `"Full changelog"` di `whats-new-card.tsx:180-190` → `/changelog` (disengaja per §8 Q4).
+* **Temuan `critical`:** **0** (tidak ada entri baru di `CRITICAL.MD`).
+
+**Temuan per 8 Area Fokus:**
+
+1. **Cara pemicuan notifikasi "What's New"**
+   * `[bug]` **Auto-open pada pengunjung baru & hanya di landing page** (`apps/web/src/components/whats-new/whats-new-card.tsx:68-72`, `apps/web/src/stores/whats-new-store.ts:23,37-40`, `apps/web/src/app/page.tsx:36`): `lastSeenId` dimulai dari `null`, sehingga `hasUnseen()` selalu `true` bagi pengunjung pertama dan card otomatis terbuka menutupi pojok kiri bawah landing page. Selain itu, komentar `feed.ts:3-4` menyatakan card tampil di editor, padahal `WhatsNewCard` hanya di-mount di `app/page.tsx:36` (tidak ada di `/editor/[project_id]` atau `/projects`).
+   * `[bug]` **Klik "Full changelog" tidak menandai seen** (`whats-new-card.tsx:180-190`, `whats-new-store.ts:25-36`): `lastSeenId` hanya diperbarui saat `close()` atau `toggle()` menutup card. Jika pengguna mengklik `"Full changelog"` (tab baru) atau langsung masuk ke editor tanpa klik `"Got it"` / tombol X, notifikasi akan auto-open lagi di kunjungan berikutnya.
+
+2. **Cara pemuatan data changelog & feed**
+   * `[bug]` **Urutan versi `/changelog` menandai rilis lama OpenCut sebagai `isLatest` dan menaruh rilis beta terbaru Artidor di paling bawah** (`apps/web/content-collections.ts:26-30`, `apps/web/src/lib/changelog/utils.ts:75-77`, `apps/web/src/lib/changelog/entries/0.0.1-beta.md` vs `0.3.0.md`): Pengurutan memakai `b.version.localeCompare(a.version, undefined, { numeric: true })`. Akibatnya `0.3.0` (`2026-04-15`, masih berisi item upstream *"Sponsor logos now correctly invert in dark mode"*) tampil paling atas sebagai `isLatest: true`, sedangkan `0.0.1-beta` (`2026-06-18`, lebih baru 2 bulan) jatuh ke urutan paling bawah.
+   * `[risk]` **Semver prerelease terbalik pada `localeCompare`** (`content-collections.ts:26-28`, `utils.ts:75-77`): `localeCompare` dengan `{ numeric: true }` mengurutkan `"0.0.1-beta"` lebih tinggi daripada `"0.0.1"` (berlawanan dengan semver).
+   * `[bug]` **Draft `0.4.0.md` memiliki duplikat `version: "0.3.0"` dan YAML rusak** (`apps/web/src/lib/changelog/entries/0.4.0.md:2-10`): File `0.4.0.md` berisi `version: "0.3.0"`, `published: false`, placeholder `title: "Title"`, dan indentasi list `changes` di kolom 0. Saat ini tidak merusak halaman hanya karena `published: false`; jika dipublikasikan tanpa perbaikan akan bertabrakan key `release.version` di `changelog/page.tsx:68` dan rute `/changelog/0.3.0`.
+   * `[risk]` **Seluruh 267 entri (3.028 baris) dimuat ke client bundle dan di-render sekaligus tanpa batas/paginasi** (`whats-new-card.tsx:13,140-175`, `feed.ts:24-3000`): Setiap kunjungan landing page mengunduh seluruh riwayat `WHATS_NEW` dan me-render ratusan node DOM begitu card terbuka.
+
+3. **Kemungkinan notifikasi tampil tidak semestinya**
+   * `[risk]` **Langganan Zustand tidak reaktif terhadap `lastSeenId`** (`whats-new-card.tsx:50-58,76`): `useShallow` hanya memilih `{ isOpen, open, close, toggle, hasUnseen }` tanpa `lastSeenId`. Pemanggilan `hasUnseen()` di render hanya diperbarui jika `isOpen` berubah; pemanggilan `markSeen()` eksternal atau sinkronisasi tab tidak memicu re-render dot indikator.
+
+4. **Notifikasi duplikat atau basi (stale)**
+   * `[note]` **Stub mati `ChangelogNotification` sudah bersih**: File `apps/web/src/lib/changelog/components/changelog-notification.tsx` sudah dihapus dan tidak ada lagi referensi `ChangelogNotification` maupun `last-seen-version` di `apps/web/src` (Problem 004 / Q6 sudah terselesaikan secara organik).
+   * `[note]` **Validasi `WHATS_NEW` sudah ada**: `validateWhatsNewFeed()` di `feed.ts:3002-3024` sudah memeriksa ID duplikat dan urutan newest-first di non-production, dilengkapi unit test di `apps/web/src/lib/whats-new/__tests__/feed.test.ts` (sebagian besar Problem 003 / Q5 sudah terimplementasi).
+
+5. **Keamanan localStorage & state handling**
+   * `[note]` **Tidak ada tabrakan key & SSR aman**: `whats-new-store.ts:44-47` hanya mem-persist `{ lastSeenId }` pada key `"whats-new"` via `browserStorage` (`browser-storage.ts:3`, `createJSONStorage(() => window.localStorage)` yang menangkap error getter di SSR/iframe).
+   * `[risk]` **Penulisan `setItem` saat kuota penuh tidak dibungkus guard**: Jika `localStorage` penuh atau diblokir pada mode privat tertentu, pemanggilan `close()`/`markSeen()` berpotensi melempar `QuotaExceededError` bila tidak ditangani di layer storage.
+
+6. **Risiko TypeScript & runtime**
+   * `[risk]` **Penggunaan teks mentah sebagai React `key`** (`apps/web/src/lib/changelog/components/release.tsx:145` `key={change.text}` dan `whats-new-card.tsx:160` `key={item}`): Jika ada dua poin teks identik dalam satu entri/bagian, React akan memunculkan warning duplikat key.
+   * `[note]` **Inkosistensi rendering dinamis vs statis & i18n pada `/changelog`**: `apps/web/src/app/changelog/page.tsx:19,50` memanggil `await headers()` (menjadikan halaman daftar dinamis per-request dengan i18n), sedangkan `apps/web/src/app/changelog/[version]/page.tsx:20-24,55,83,96` statis via `generateStaticParams()` dengan teks hardcode bahasa Inggris (`"All releases"`, `"Older"`, `"Newer"`).
+
+7. **Kejelasan UX**
+   * `[note]` **Tautan tab baru tanpa `rel="noopener noreferrer"`** (`whats-new-card.tsx:180-183`): `<Link href="/changelog" target="_blank">` same-origin aman, namun menambahkan `rel="noopener noreferrer"` tetap praktik terbaik.
+   * `[note]` **Konten `0.0.1-beta.md` belum sinkron dengan kondisi fitur terbaru**: `0.0.1-beta.md` masih mencantumkan HSL/Curves/LUT yang kemudian dihapus sementara pada entri `2026-09-29-honest-colour-controls` di `feed.ts:67-76`.
+
+8. **Maintainability**
+   * `[risk]` **Pertumbuhan linear `feed.ts` (3.028 baris, 267 entri)** menyulitkan review PR dan memperbesar ukuran bundle client; perlu arsip/pemotongan jumlah entri yang ditampilkan di popover (mis. 15–20 terbaru) atau pemisahan data statis.
+   * `[note]` **1 ID lama tidak mengikuti format `YYYY-MM-DD-slug`**: `v0.0.1-beta-advanced-color` (indeks 218, tanggal `2026-06-18`) — tidak memengaruhi fungsi selama tidak diubah (mengubah ID tidak berdampak pada `lastSeenId` saat ini).
 
 ---
 

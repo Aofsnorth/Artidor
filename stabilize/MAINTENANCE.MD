@@ -889,3 +889,46 @@ File ini adalah log maintenance kronologis untuk branch `stabilize`. Setiap entr
   * `package.json`, `bun.lock`, `.github/workflows/e2e.yml`, `stabilize/MAINTENANCE.MD`
 * **Persetujuan pengguna:** Sudah diberikan — merge bump better-auth 1.7.5 (#117, area auth) disetujui; PR #118 ditahan; eksekusi klik merge/tutup dilakukan pengguna sendiri.
 * **Status:** PR `fix/ci-actions` siap di-merge; persiapan rebase + regen lockfile #110–#117 menyusul setelah perbaikan masuk `main`.
+
+---
+
+## Entri 030 — Problem 001: Audit read-only alur "What's New" / Changelog
+
+* **Tanggal / waktu:** 2026-12-04 08:05 WIB
+* **Ringkasan permintaan pengguna:**
+  Selesaikan audit read-only Problem 001 sesuai lingkup §8 (termasuk `content-collections.ts` dan `entries/*.md`), gunakan label severity `critical | bug | risk | note`, dan tulis temuan inline ke `stabilize/PROBLEM.MD` tanpa mengedit `apps/` atau `STATE.MD`.
+* **Tindakan yang diambil:**
+  * Membaca penuh `apps/web/src/app/changelog/page.tsx`, `apps/web/src/app/changelog/[version]/page.tsx`, `apps/web/src/lib/changelog/utils.ts`, `apps/web/src/lib/changelog/components/release.tsx`, `apps/web/content-collections.ts`, seluruh 5 file di `apps/web/src/lib/changelog/entries/*.md`, `apps/web/src/components/whats-new/whats-new-card.tsx`, `apps/web/src/stores/whats-new-store.ts`, `apps/web/src/stores/browser-storage.ts`, `apps/web/src/app/page.tsx`, serta enumerasi penuh 267 entri (3.028 baris) di `apps/web/src/lib/whats-new/feed.ts`.
+  * Mengonfirmasi `changelog-notification.tsx` dan `last-seen-version` sudah dihapus dari codebase.
+  * Menulis temuan lengkap per 8 area fokus (0 critical, 4 bug, 5 risk, 6 note) secara inline di `stabilize/PROBLEM.MD` §9.
+  * Memperbarui `stabilize/TODO.MD` untuk menandai audit Problem 001 selesai dan menunggu review pengguna.
+  * Tidak menyentuh file sumber di `apps/` (khusus Problem 001) maupun `stabilize/STATE.MD`.
+* **File yang diperbarui:**
+  * `stabilize/PROBLEM.MD` (temuan §9 ditambahkan inline)
+  * `stabilize/TODO.MD` (status Problem 001 diperbarui)
+  * `stabilize/MAINTENANCE.MD` (entri ini)
+* **Persetujuan pengguna diperlukan:** Ya — review temuan audit §9 sebelum mengusulkan fix kecil per-temuan.
+* **Status:** Audit Problem 001 selesai; menunggu review pengguna.
+
+---
+
+## Entri 031 — Fix feed.test.ts & perbaikan What's New card/store (Problem 001)
+
+* **Tanggal / waktu:** 2026-12-04 08:12 WIB
+* **Ringkasan permintaan pengguna:**
+  Perbaiki 1 unit test gagal di `feed.test.ts` dan lanjutkan perbaikan bug What's New card & store hasil audit Problem 001.
+* **Tindakan yang diambil:**
+  * Memperbarui assertion pin entry terbaru di `apps/web/src/lib/whats-new/__tests__/feed.test.ts` agar cocok dengan `2026-11-11-site-metadata-and-third-party-cleanup`.
+  * Memperbaiki `apps/web/src/components/whats-new/whats-new-card.tsx`: subscribe `lastSeenId` + `markSeen` di `useShallow` agar dot indikator unseen reaktif, memanggil `markSeen` + menambahkan `rel="noopener noreferrer"` pada tautan `"Full changelog"`, membatasi render popover ke 20 entri terbaru (`VISIBLE_ENTRIES_LIMIT = 20`), dan men-scope key item list ke `${entry.id}-${item}`.
+  * Menambahkan 5 unit test baru di `apps/web/src/stores/whats-new-store.test.ts`.
+* **Verifikasi:**
+  * `bun x biome lint` pada file tersentuh: lulus (0 error).
+  * `cd apps/web && bun x tsc --noEmit`: lulus.
+  * `cd apps/web && bun test --isolate src/`: 1501 pass, 11 skip, 0 fail (253 files).
+* **File yang diperbarui:**
+  * `apps/web/src/lib/whats-new/__tests__/feed.test.ts`
+  * `apps/web/src/components/whats-new/whats-new-card.tsx`
+  * `apps/web/src/stores/whats-new-store.test.ts` (baru)
+  * `stabilize/MAINTENANCE.MD` (entri ini)
+* **Persetujuan pengguna diperlukan:** Tidak (disetujui via pilihan interaktif).
+* **Status:** Fix diterapkan dan seluruh 1501 unit test lulus.

@@ -69,12 +69,50 @@ function isPublishedRelease({ published }: Release) {
 	return published !== false;
 }
 
+function parseSemver(version: string): {
+	parts: number[];
+	prerelease: string | null;
+} {
+	const [core, prerelease = null] = version.split("-", 2);
+	const parts = core.split(".").map((segment) => {
+		const parsed = Number.parseInt(segment, 10);
+		return Number.isNaN(parsed) ? 0 : parsed;
+	});
+	return { parts, prerelease };
+}
+
+/**
+ * Sorts changelog releases newest-first by ISO date (`YYYY-MM-DD`), breaking
+ * ties with semver ordering (numeric major/minor/patch, stable above prerelease).
+ */
+export function compareReleases(
+	a: Pick<Release, "date" | "version">,
+	b: Pick<Release, "date" | "version">,
+): number {
+	if (a.date !== b.date) {
+		return b.date.localeCompare(a.date);
+	}
+
+	const semverA = parseSemver(a.version);
+	const semverB = parseSemver(b.version);
+	const maxLen = Math.max(semverA.parts.length, semverB.parts.length);
+	for (let i = 0; i < maxLen; i += 1) {
+		const diff = (semverB.parts[i] ?? 0) - (semverA.parts[i] ?? 0);
+		if (diff !== 0) return diff;
+	}
+
+	if (semverA.prerelease === null && semverB.prerelease !== null) return -1;
+	if (semverA.prerelease !== null && semverB.prerelease === null) return 1;
+	if (semverA.prerelease !== null && semverB.prerelease !== null) {
+		return semverB.prerelease.localeCompare(semverA.prerelease, undefined, {
+			numeric: true,
+		});
+	}
+	return 0;
+}
+
 export function getSortedReleases() {
-	return allChangelogs
-		.filter(isPublishedRelease)
-		.sort((a: Release, b: Release) =>
-			b.version.localeCompare(a.version, undefined, { numeric: true }),
-		);
+	return allChangelogs.filter(isPublishedRelease).sort(compareReleases);
 }
 
 export function getReleaseByVersion({ version }: { version: string }) {

@@ -19,7 +19,7 @@
 
 ## Sedang Dikerjakan
 
-* [ ] **Audit alur "What's New" / Changelog** (problem 001, disetujui 2026-06-20 08:56). Lingkup dikonfirmasi: baca konfigurasi `content-collections` dan `entries/*.md`, gunakan severity `critical | bug | risk | note`, hasil inline di `PROBLEM.MD`. Q5 dan Q6 dipecah ke problem 003 dan 004. Temuan belum ditulis.
+* [x] **Audit alur "What's New" / Changelog** (problem 001, disetujui 2026-06-20 08:56). Audit read-only selesai pada 2026-12-04: 0 critical, 4 bug, 5 risk, 6 note ditulis inline di `PROBLEM.MD` §9. Menunggu review pengguna sebelum mengusulkan fix terlingkup.
 * [ ] **Fix console error tab Overlays** (problem 005, dilaporkan 2026-06-20 09:09). Fix diterapkan dengan Strategi A: helper parser di file baru + `overlays.tsx` memakai parser. Lint, typecheck, dan validasi parser terhadap 161 overlay lulus. Menunggu hand-test manual pengguna di browser.
 * [ ] **Fix category chips Sound effects kepotong** (problem 006, dilaporkan 2026-06-20 09:32). Fix sound-only sudah diterapkan dengan horizontal scroll + fade kanan. Lint, typecheck, dan UI anti-slop detector lulus. Menunggu hand-test manual pengguna di browser.
 * [ ] **Audit menyeluruh website/app Artidor** (problem 008, dilaporkan 2026-06-20 11:50). Audit selesai: lint, typecheck, build, test runner, runtime browser check. 7 temuan tercatat (1 critical, 2 high, 2 medium, 2 low). **§4.1 Fisheye shader fix sudah diterapkan dan diverifikasi user (2026-06-20 12:10).** Temuan lain menunggu approval.

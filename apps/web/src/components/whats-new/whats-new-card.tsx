@@ -10,8 +10,15 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useWhatsNewStore } from "@/stores/whats-new-store";
 import { useShallow } from "zustand/shallow";
-import { WHATS_NEW, type WhatsNewTag } from "@/lib/whats-new/feed";
+import {
+	WHATS_NEW,
+	getLatestWhatsNewId,
+	type WhatsNewTag,
+} from "@/lib/whats-new/feed";
 import { cn } from "@/utils/ui";
+
+const VISIBLE_ENTRIES_LIMIT = 20;
+const VISIBLE_WHATS_NEW = WHATS_NEW.slice(0, VISIBLE_ENTRIES_LIMIT);
 
 const TAG_STYLES: Record<
 	WhatsNewTag,
@@ -45,19 +52,23 @@ const TAG_STYLES: Record<
 };
 
 export function WhatsNewCard() {
-	// useShallow: whole-store destructure returned a fresh object every call;
-	// the fixed-position card re-rendered on unrelated whats-new churn.
-	const { isOpen, open, close, toggle, hasUnseen } = useWhatsNewStore(
-		useShallow((s) => ({
-			isOpen: s.isOpen,
-			open: s.open,
-			close: s.close,
-			toggle: s.toggle,
-			hasUnseen: s.hasUnseen,
-		})),
-	);
+	// useShallow: subscribe to lastSeenId alongside actions so unseen dot
+	// updates reactively when markSeen() or external storage updates run.
+	const { isOpen, lastSeenId, open, close, toggle, markSeen } =
+		useWhatsNewStore(
+			useShallow((s) => ({
+				isOpen: s.isOpen,
+				lastSeenId: s.lastSeenId,
+				open: s.open,
+				close: s.close,
+				toggle: s.toggle,
+				markSeen: s.markSeen,
+			})),
+		);
 	const [mounted, setMounted] = useState(false);
 	const autoOpenedRef = useRef(false);
+	const latestId = getLatestWhatsNewId();
+	const unseen = latestId !== null && latestId !== lastSeenId;
 
 	// Avoid hydration mismatch: the seen marker lives in localStorage.
 	useEffect(() => {
@@ -68,16 +79,16 @@ export function WhatsNewCard() {
 	useEffect(() => {
 		if (!mounted || autoOpenedRef.current) return;
 		autoOpenedRef.current = true;
-		if (hasUnseen()) open();
-	}, [mounted, hasUnseen, open]);
+		if (unseen) open();
+	}, [mounted, unseen, open]);
 
 	if (!mounted) return null;
 
-	const showDot = hasUnseen() && !isOpen;
+	const showDot = unseen && !isOpen;
 
 	return (
 		<div className="pointer-events-none fixed bottom-4 left-4 z-50 flex flex-col items-start gap-2">
-			{isOpen && <Card onClose={close} />}
+			{isOpen && <Card onClose={close} onViewChangelog={markSeen} />}
 
 			<button
 				type="button"
@@ -104,7 +115,13 @@ export function WhatsNewCard() {
 	);
 }
 
-function Card({ onClose }: { onClose: () => void }) {
+function Card({
+	onClose,
+	onViewChangelog,
+}: {
+	onClose: () => void;
+	onViewChangelog: () => void;
+}) {
 	return (
 		<div className="pointer-events-auto w-84 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#15151a]/95 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.75)] backdrop-blur-2xl">
 			{/* Header */}
@@ -135,9 +152,9 @@ function Card({ onClose }: { onClose: () => void }) {
 				</button>
 			</div>
 
-			{/* Entries */}
+			{/* Entries (capped to latest entries to avoid mounting full feed DOM) */}
 			<div className="flex max-h-[52vh] flex-col gap-4 overflow-x-hidden overflow-y-auto scrollbar-hidden px-4 py-4">
-				{WHATS_NEW.map((entry) => {
+				{VISIBLE_WHATS_NEW.map((entry) => {
 					const tag = TAG_STYLES[entry.tag];
 					return (
 						<div key={entry.id} className="flex flex-col gap-2">
@@ -157,7 +174,7 @@ function Card({ onClose }: { onClose: () => void }) {
 							</h3>
 							<ul className="flex flex-col gap-2 pl-0.5">
 								{entry.items.map((item) => (
-									<li key={item} className="flex gap-2.5">
+									<li key={`${entry.id}-${item}`} className="flex gap-2.5">
 										<span
 											className={cn(
 												"mt-[0.42rem] size-1.5 shrink-0 rounded-full",
@@ -180,6 +197,8 @@ function Card({ onClose }: { onClose: () => void }) {
 				<Link
 					href="/changelog"
 					target="_blank"
+					rel="noopener noreferrer"
+					onClick={onViewChangelog}
 					className="group flex items-center gap-1 text-[11.5px] font-medium text-white/50 transition hover:text-white/85"
 				>
 					Full changelog
