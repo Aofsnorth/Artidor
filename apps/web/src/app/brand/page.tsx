@@ -9,6 +9,7 @@ import { BasePage } from "@/app/base-page";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { SOCIAL_LINKS } from "@/lib/site/social";
 import { cn } from "@/utils/ui";
 
 function downloadAsset(src: string) {
@@ -21,6 +22,11 @@ function downloadAsset(src: string) {
 
 async function copyAsset(src: string) {
 	const res = await fetch(src);
+	if (src.endsWith(".png")) {
+		const blob = await res.blob();
+		await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+		return;
+	}
 	const text = await res.text();
 	await navigator.clipboard.writeText(text);
 }
@@ -65,6 +71,20 @@ const ASSET_SECTIONS: AssetSection[] = [
 				width: 400,
 				height: 400,
 			},
+			{
+				src: "/logos/artidor/icon.svg",
+				theme: "light",
+				label: "App Icon",
+				width: 400,
+				height: 400,
+			},
+			{
+				src: "/logos/artidor/logo-particles.png",
+				theme: "light",
+				label: "Particle Mark",
+				width: 1024,
+				height: 1024,
+			},
 		],
 	},
 	{
@@ -77,28 +97,28 @@ const ASSET_SECTIONS: AssetSection[] = [
 				src: "/logos/artidor/logo.svg",
 				theme: "dark",
 				label: "Logo",
-				width: 1809,
+				width: 1520,
 				height: 400,
 			},
 			{
 				src: "/logos/artidor/logo-light.svg",
 				theme: "light",
 				label: "Logo",
-				width: 1809,
+				width: 1520,
 				height: 400,
 			},
 			{
 				src: "/logos/artidor/text.svg",
 				theme: "dark",
 				label: "Text",
-				width: 1760,
+				width: 1200,
 				height: 400,
 			},
 			{
 				src: "/logos/artidor/text-light.svg",
 				theme: "light",
 				label: "Text",
-				width: 1760,
+				width: 1200,
 				height: 400,
 			},
 		],
@@ -178,12 +198,14 @@ export default function BrandPage() {
 						Artidor, that your project integrates with Artidor, or that it was
 						built on top of Artidor. You cannot name your product Artidor, imply
 						we made or endorse your product, or use the marks commercially
-						without asking first. For anything unclear, reach out at{" "}
+						without asking first. For anything unclear, open an issue on{" "}
 						<Link
-							href="mailto:brand@artidor.app"
+							href={`${SOCIAL_LINKS.github}/issues`}
+							target="_blank"
+							rel="noopener noreferrer"
 							className="underline underline-offset-4"
 						>
-							brand@artidor.app
+							GitHub
 						</Link>
 						.
 					</p>
@@ -194,7 +216,7 @@ export default function BrandPage() {
 					<ul className="text-muted-foreground text-base flex flex-col gap-2 leading-relaxed">
 						{[
 							"Using Artidor in the name of your product, service, or domain.",
-							"Implying that Artidor (now Artidor) made, sponsors, or endorses your work.",
+							"Implying that Artidor made, sponsors, or endorses your work.",
 							"Using the logo or name on merchandise or commercial marketing.",
 							"Modifying the marks.",
 						].map((item) => (
