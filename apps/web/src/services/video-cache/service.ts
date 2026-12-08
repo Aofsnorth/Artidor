@@ -3,9 +3,12 @@ import {
 	ALL_FORMATS,
 	BlobSource,
 	CanvasSink,
+	EncodedPacketSink,
+	type InputVideoTrack,
 	type WrappedCanvas,
 } from "mediabunny";
 import { buildGOPIndex, findNearestKeyframe, type GOPIndex } from "./gop-index";
+import { createOffscreenCanvas } from "../renderer/canvas-utils";
 
 /**
  * Scrub settle window: while the playhead is being dragged, seek requests
@@ -171,6 +174,13 @@ interface VideoSinkData {
 	 * use the index instead of mediabunny's cold packet scan.
 	 */
 	gopBuildPromise: Promise<void> | null;
+	/**
+	 * Packet-level access for the batched exact decode (`decodeExactFrameViaPackets`).
+	 * Optional: absent on sinks constructed by tests or older paths, in
+	 * which case exact seeks use the CanvasSink getCanvas fallback.
+	 */
+	videoTrack?: InputVideoTrack | null;
+	packetSink?: EncodedPacketSink | null;
 	/**
 	 * Project frame step in seconds of SOURCE time, learned from the deltas
 	 * between consecutive `getFrameAt` calls. 0 = not known yet, in which case
@@ -1017,33 +1027,7 @@ export class VideoCache {
 			if (sinkData.seekGeneration !== generation) return null;
 
 			if (frame) {
-				sinkData.currentFrame = frame;
-				sinkData.lastTime = frame.timestamp;
-				this.observeSourceFrameDuration({ sinkData, frame });
-
-				// Never rewind lastRequestedTime backward if the playhead already
-				// advanced during the async getCanvas() decode.
-				if (
-					!Number.isFinite(sinkData.lastRequestedTime) ||
-					time > sinkData.lastRequestedTime
-				) {
-					sinkData.lastRequestedTime = time;
-				}
-
-				// Set up the frame source for forward playback / prefetch anchored
-				// at the newest known position so the prefetch grid never starts
-				// behind the live playhead.
-				const anchor = Math.max(
-					time,
-					frame.timestamp,
-					Number.isFinite(sinkData.lastRequestedTime)
-						? sinkData.lastRequestedTime
-						: time,
-				);
-				sinkData.iterator = this.createPrefetchIterator({
-					sinkData,
-					from: anchor,
-				});
+				this.anchorAfterExactFrame({ sinkData, frame, time });
 				return frame;
 			}
 		} catch (error) {
@@ -1051,6 +1035,213 @@ export class VideoCache {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Anchors sink state after an exact-frame seek lands (shared by the
+	 * CanvasSink seek and the batched packet decode): current frame,
+	 * lastRequestedTime (never rewound), and a fresh prefetch iterator at
+	 * the newest known position so the grid never starts behind the live
+	 * playhead.
+	 */
+	private anchorAfterExactFrame({
+		sinkData,
+		frame,
+		time,
+	}: {
+		sinkData: VideoSinkData;
+		frame: WrappedCanvas;
+		time: number;
+	}): void {
+		sinkData.currentFrame = frame;
+		sinkData.lastTime = frame.timestamp;
+		this.observeSourceFrameDuration({ sinkData, frame });
+
+		// Never rewind lastRequestedTime backward if the playhead already
+		// advanced during the async decode.
+		if (
+			!Number.isFinite(sinkData.lastRequestedTime) ||
+			time > sinkData.lastRequestedTime
+		) {
+			sinkData.lastRequestedTime = time;
+		}
+
+		const anchor = Math.max(
+			time,
+			frame.timestamp,
+			Number.isFinite(sinkData.lastRequestedTime)
+				? sinkData.lastRequestedTime
+				: time,
+		);
+		sinkData.iterator = this.createPrefetchIterator({
+			sinkData,
+			from: anchor,
+		});
+	}
+
+	/**
+	 * Batched exact-frame decode for far seeks: jump the demuxer to the
+	 * key packet at-or-before `time`, feed packets into a WebCodecs
+	 * decoder without awaiting each output, and keep only the last frame
+	 * at-or-before the target. Discarded frames are closed as VideoFrames
+	 * — never canvas-wrapped — which is where `sink.getCanvas()` and the
+	 * prefetch iterator both spend their per-frame cost on long GOP walks.
+	 * Returns null on any unsupported/failure condition; callers fall back
+	 * to the CanvasSink seek (`seekToTime`) unchanged.
+	 */
+	private async decodeExactFrameViaPackets({
+		sinkData,
+		time,
+		generation,
+	}: {
+		sinkData: VideoSinkData;
+		time: number;
+		generation: number;
+	}): Promise<WrappedCanvas | null> {
+		const track = sinkData.videoTrack;
+		const packetSink = sinkData.packetSink;
+		if (!track || !packetSink || typeof VideoDecoder === "undefined") {
+			return null;
+		}
+
+		let decoder: VideoDecoder | null = null;
+		// Holder object: TS cannot see assignments made inside the decoder
+		// output callback, so track the best frame through a mutable ref.
+		const bestRef: {
+			frame: VideoFrame | null;
+			timestampUs: number;
+			durationUs: number;
+		} = { frame: null, timestampUs: -Number.POSITIVE_INFINITY, durationUs: 0 };
+		let failed = false;
+
+		try {
+			const config = await track.getDecoderConfig();
+			if (!config?.codec) return null;
+			if (sinkData.seekGeneration !== generation) return null;
+
+			const startPacket = await packetSink.getKeyPacket(time);
+			if (!startPacket || sinkData.seekGeneration !== generation) {
+				return null;
+			}
+
+			// The old position's iterator/buffer are invalid from here on,
+			// exactly as seekToTime treats them.
+			this.releasePrefetchIterator(sinkData);
+			sinkData.prefetchBuffer = [];
+
+			const targetUs = Math.round(time * 1_000_000);
+			// Feed a little past the target so B-frame reordering can still
+			// emit every frame at-or-before it, then flush.
+			const feedUntilUs = targetUs + 1_000_000;
+
+			decoder = new VideoDecoder({
+				output: (frame) => {
+					if (
+						frame.timestamp <= targetUs &&
+						frame.timestamp >= bestRef.timestampUs
+					) {
+						bestRef.frame?.close();
+						bestRef.frame = frame;
+						bestRef.timestampUs = frame.timestamp;
+						bestRef.durationUs = frame.duration ?? 0;
+					} else {
+						frame.close();
+					}
+				},
+				error: () => {
+					failed = true;
+				},
+			});
+			decoder.configure({
+				...config,
+				hardwareAcceleration: "no-preference",
+			} as VideoDecoderConfig);
+
+			for await (const packet of packetSink.packets(startPacket)) {
+				if (failed || sinkData.seekGeneration !== generation) break;
+				if (Math.round(packet.timestamp * 1_000_000) > feedUntilUs) break;
+				while (decoder.decodeQueueSize > 8) {
+					await new Promise<void>((resolve) => {
+						const onDequeue = () => resolve();
+						decoder?.addEventListener("dequeue", onDequeue, {
+							once: true,
+						});
+						setTimeout(() => {
+							decoder?.removeEventListener("dequeue", onDequeue);
+							resolve();
+						}, 50);
+					});
+					if (failed || sinkData.seekGeneration !== generation) break;
+				}
+				if (failed || sinkData.seekGeneration !== generation) break;
+				decoder.decode(
+					new EncodedVideoChunk({
+						type: packet.type,
+						timestamp: Math.round(packet.timestamp * 1_000_000),
+						duration:
+							packet.duration > 0
+								? Math.round(packet.duration * 1_000_000)
+								: undefined,
+						data: packet.data,
+					}),
+				);
+			}
+			if (!failed && sinkData.seekGeneration === generation) {
+				await decoder.flush();
+			}
+		} catch {
+			failed = true;
+		} finally {
+			try {
+				decoder?.close();
+			} catch {
+				// Already closed — nothing left to release.
+			}
+		}
+
+		if (failed || !bestRef.frame || sinkData.seekGeneration !== generation) {
+			bestRef.frame?.close();
+			return null;
+		}
+
+		const bestFrame = bestRef.frame;
+		try {
+			// One final copy: draw the winning VideoFrame into an
+			// OffscreenCanvas at the sink's decode size (the same shape
+			// CanvasSink produces), so downstream upload sees no difference.
+			const size = resolveDecodeSize({
+				srcWidth: bestFrame.displayWidth,
+				srcHeight: bestFrame.displayHeight,
+				maxDim: sinkData.maxDim,
+			});
+			const width = size.width ?? bestFrame.displayWidth;
+			const height = size.height ?? bestFrame.displayHeight;
+			const canvas = createOffscreenCanvas({ width, height });
+			const ctx = canvas.getContext("2d") as
+				| CanvasRenderingContext2D
+				| OffscreenCanvasRenderingContext2D
+				| null;
+			if (!ctx) {
+				bestFrame.close();
+				return null;
+			}
+			ctx.drawImage(bestFrame, 0, 0, width, height);
+			bestFrame.close();
+			if (sinkData.seekGeneration !== generation) {
+				return null;
+			}
+			return {
+				canvas,
+				timestamp: bestRef.timestampUs / 1_000_000,
+				duration:
+					bestRef.durationUs > 0
+						? bestRef.durationUs / 1_000_000
+						: sinkData.sourceFrameDuration || 1 / 30,
+			} as WrappedCanvas;
+		} catch {
+			bestFrame.close();
+			return null;
+		}
 	}
 
 	/** Remembers the source frame duration so the grid never clusters. */
@@ -1406,6 +1597,22 @@ export class VideoCache {
 				});
 			}
 			if (!frame) {
+				// Far exact landing: batched packet decode first (discarded
+				// frames never become canvases), CanvasSink seek as fallback.
+				frame = await this.decodeExactFrameViaPackets({
+					sinkData,
+					time,
+					generation,
+				});
+				if (frame && sinkData.seekGeneration === generation) {
+					this.releasePrefetchIterator(sinkData);
+					sinkData.prefetchBuffer = [];
+					this.anchorAfterExactFrame({ sinkData, frame, time });
+				} else {
+					frame = null;
+				}
+			}
+			if (!frame) {
 				frame = await this.seekToTime({
 					sinkData,
 					time,
@@ -1494,6 +1701,8 @@ export class VideoCache {
 			this.sinks.set(mediaId, {
 				input,
 				sink,
+				videoTrack,
+				packetSink: new EncodedPacketSink(videoTrack),
 				iterator: null,
 				grid: null,
 				currentFrame: null,

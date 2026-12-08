@@ -67,6 +67,9 @@ interface SinkData {
 	isolatedRequest: boolean;
 	backgroundTaskStartedAt: number;
 	backgroundTaskId: number;
+	videoTrack?: unknown;
+	packetSink?: unknown;
+	gopBuildPromise?: Promise<void> | null;
 }
 
 interface VideoCacheInternals {
@@ -81,6 +84,11 @@ interface VideoCacheInternals {
 		time: number;
 	}): Promise<WrappedCanvas | null>;
 	nearestKeyframeFrame(args: {
+		sinkData: SinkData;
+		time: number;
+		generation: number;
+	}): Promise<WrappedCanvas | null>;
+	decodeExactFrameViaPackets(args: {
 		sinkData: SinkData;
 		time: number;
 		generation: number;
@@ -649,6 +657,119 @@ describe("video cache: project frame step learning", () => {
 				generation: 0,
 			}),
 		).toBeNull();
+	});
+
+	test("decodeExactFrameViaPackets picks the last frame at-or-before the target", async () => {
+		const { sink } = createFakeSink({ fps: 30, frames: 1200 });
+		const cache = new VideoCache();
+		const internals = internalsOf(cache);
+		const sinkData = makeSinkData(sink);
+
+		const packets = Array.from({ length: 31 }, (_, i) => ({
+			type: i === 0 ? ("key" as const) : ("delta" as const),
+			timestamp: 24 + i / 30,
+			duration: 1 / 30,
+			data: new Uint8Array([i]),
+		}));
+		sinkData.packetSink = {
+			getKeyPacket: async () => packets[0],
+			packets: async function* () {
+				for (const packet of packets) yield packet;
+			},
+		};
+		sinkData.videoTrack = {
+			getDecoderConfig: async () => ({
+				codec: "avc1.64001f",
+				codedWidth: 640,
+				codedHeight: 360,
+			}),
+		};
+
+		const globals = globalThis as unknown as Record<string, unknown>;
+		const prevDecoder = globals.VideoDecoder;
+		const prevChunk = globals.EncodedVideoChunk;
+		const prevOffscreen = globals.OffscreenCanvas;
+
+		class FakeVideoFrame {
+			closed = false;
+			constructor(
+				public timestamp: number,
+				public duration: number | null = 33333,
+				public displayWidth = 640,
+				public displayHeight = 360,
+			) {}
+			close() {
+				this.closed = true;
+			}
+		}
+		class FakeVideoDecoder {
+			decodeQueueSize = 0;
+			private readonly listeners = new Map<string, Array<() => void>>();
+			constructor(
+				private readonly callbacks: {
+					output: (frame: FakeVideoFrame) => void;
+					error: (error: unknown) => void;
+				},
+			) {}
+			configure(): void {}
+			decode(chunk: { timestamp: number }): void {
+				this.decodeQueueSize += 1;
+				queueMicrotask(() => {
+					this.decodeQueueSize -= 1;
+					this.callbacks.output(new FakeVideoFrame(chunk.timestamp));
+					for (const fn of this.listeners.get("dequeue") ?? []) fn();
+					this.listeners.delete("dequeue");
+				});
+			}
+			async flush(): Promise<void> {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			}
+			close(): void {}
+			addEventListener(name: string, fn: () => void): void {
+				const list = this.listeners.get(name) ?? [];
+				list.push(fn);
+				this.listeners.set(name, list);
+			}
+			removeEventListener(name: string, fn: () => void): void {
+				const list = this.listeners.get(name) ?? [];
+				this.listeners.set(
+					name,
+					list.filter((candidate) => candidate !== fn),
+				);
+			}
+		}
+		class FakeEncodedVideoChunk {
+			constructor(public init: unknown) {}
+			get timestamp(): number {
+				return (this.init as { timestamp: number }).timestamp;
+			}
+		}
+		class FakeOffscreenCanvas {
+			constructor(
+				public width: number,
+				public height: number,
+			) {}
+			getContext() {
+				return { drawImage: () => {} };
+			}
+		}
+		globals.VideoDecoder = FakeVideoDecoder;
+		globals.EncodedVideoChunk = FakeEncodedVideoChunk;
+		globals.OffscreenCanvas = FakeOffscreenCanvas;
+
+		try {
+			const frame = await internals.decodeExactFrameViaPackets({
+				sinkData,
+				time: 24.5,
+				generation: sinkData.seekGeneration,
+			});
+			expect(frame?.timestamp).toBeCloseTo(24.5, 3);
+			expect((frame?.canvas as unknown as { width: number }).width).toBe(640);
+		} finally {
+			globals.VideoDecoder = prevDecoder;
+			globals.EncodedVideoChunk = prevChunk;
+			globals.OffscreenCanvas = prevOffscreen;
+		}
 	});
 
 	test("rapid scrub requests collapse into one trailing fetch", async () => {
