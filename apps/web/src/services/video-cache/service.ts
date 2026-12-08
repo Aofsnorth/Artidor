@@ -268,15 +268,15 @@ function resolveDecodeSize({
 	return srcWidth >= srcHeight ? { width: maxDim } : { height: maxDim };
 }
 
-const FORWARD_ITERATE_WINDOW_SECONDS = 8;
-
 /**
  * A keyframe hop is only worthwhile as a placeholder when the keyframe is
- * close to the target. Beyond this gap the hop's decode competes with the
- * exact seek for the same decoder and the placeholder frame is too far
- * from the requested moment to help — go straight to the exact seek.
+ * close to the target. Beyond half a second the hop's decode competes
+ * with the exact seek for the same decoder and the placeholder frame is
+ * too far from the requested moment to help — go straight to the exact
+ * seek, whose internal decode-forward discards intermediate frames
+ * without wrapping each one in a canvas (the iterator walk does).
  */
-const KEYFRAME_HOP_MAX_GAP_SECONDS = 2;
+const KEYFRAME_HOP_MAX_GAP_SECONDS = 0.5;
 
 /**
  * How long a far seek may wait for the background GOP-index build before
@@ -295,8 +295,10 @@ const GOP_BUILD_WAIT_MS = 250;
  * few dozen frames — a gap of a few hundred milliseconds. Beyond that the
  * exact seek (or the keyframe hop) wins, and the iterator is the wrong tool.
  *
- * This is the window in which the prefetch path is *preferred*; the iterator
- * stays valid for the whole FORWARD_ITERATE_WINDOW_SECONDS.
+ * This is the window in which the prefetch/iterator path is *used* at all
+ * (see `canPreferIterate` and `catchUpExact`): beyond it, closing the gap
+ * through the iterator means canvas-wrapping every discarded frame,
+ * while a direct seek discards them inside the decoder.
  */
 const PREFER_ITERATE_GAP_SECONDS = 0.5;
 
@@ -661,6 +663,8 @@ export class VideoCache {
 			gen: number,
 		): Promise<void> => {
 			let target = initialTarget;
+			const fetchStart = performance.now();
+			let hopMs = 0;
 			try {
 				// Cheap path first. The prefetch iterator can usually walk
 				// forward to the target without a new decoder. The keyframe hop
@@ -688,11 +692,13 @@ export class VideoCache {
 				const previousFrameTs = sinkData.currentFrame?.timestamp;
 				const isBackwardTarget =
 					previousFrameTs !== undefined && target < previousFrameTs - 1e-3;
+				const hopStart = performance.now();
 				const keyframeFrame = await this.nearestKeyframeFrame({
 					sinkData,
 					time: target,
 					generation: gen,
 				});
+				hopMs = performance.now() - hopStart;
 				if (keyframeFrame) {
 					// Never replace an on-screen frame with an OLDER keyframe during a
 					// forward jump/advance — flashing an earlier timestamp before
@@ -753,6 +759,17 @@ export class VideoCache {
 				this.notifyFrameUpdated();
 			} catch {
 				// The next request re-runs the ladder via its own path.
+			} finally {
+				// Far seeks are the ones users feel as "lag/freeze": log their
+				// phase split (keyframe hop vs exact catch-up) so the remaining
+				// delay is attributable instead of guessed.
+				if (Math.abs(target - initialTarget) > 5) {
+					console.info(
+						`[video-cache] far seek ${initialTarget.toFixed(2)}s -> ${target.toFixed(2)}s: ` +
+							`total ${(performance.now() - fetchStart).toFixed(0)}ms ` +
+							`(keyframe hop ${hopMs.toFixed(0)}ms)`,
+					);
+				}
 			}
 		};
 
@@ -1372,11 +1389,15 @@ export class VideoCache {
 	}): Promise<void> {
 		try {
 			let frame: WrappedCanvas | null = null;
+			// Only walk the iterator for small gaps: it canvas-wraps every
+			// frame it passes, while seekToTime's getCanvas discards
+			// intermediate frames inside the decoder and only materializes
+			// the target. For a far target the direct seek lands sooner.
 			if (
 				sinkData.iterator &&
 				sinkData.currentFrame &&
 				time >= sinkData.lastTime &&
-				time < sinkData.lastTime + FORWARD_ITERATE_WINDOW_SECONDS
+				time - sinkData.lastTime <= PREFER_ITERATE_GAP_SECONDS
 			) {
 				frame = await this.iterateToTime({
 					sinkData,

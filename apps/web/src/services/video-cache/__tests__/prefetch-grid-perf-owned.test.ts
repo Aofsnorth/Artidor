@@ -373,9 +373,7 @@ describe("video cache: project-frame prefetch grid", () => {
 		expect(stats.requestedTimestamps.length).toBeLessThanOrEqual(
 			PREFETCH_BUFFER + 8 + 2,
 		);
-		expect(sinkData.prefetchBuffer.length).toBeLessThanOrEqual(
-			PREFETCH_BUFFER,
-		);
+		expect(sinkData.prefetchBuffer.length).toBeLessThanOrEqual(PREFETCH_BUFFER);
 	});
 
 	test("falls back to consecutive source frames until the project step is known", async () => {
@@ -400,9 +398,10 @@ describe("video cache: project-frame prefetch grid", () => {
 		const sinkData = makeSinkData(sink);
 		sinkData.frameStepSeconds = 1 / 60;
 		sinkData.sourceFrameDuration = 1 / 24;
-		expect(
-			internalsOf(cache).resolveGridStep({ sinkData }),
-		).toBeCloseTo(1 / 24, 6);
+		expect(internalsOf(cache).resolveGridStep({ sinkData })).toBeCloseTo(
+			1 / 24,
+			6,
+		);
 	});
 });
 
@@ -485,7 +484,9 @@ describe("video cache: project frame step learning", () => {
 			from: 2,
 		});
 
-		const inner = iterable[Symbol.asyncIterator]() as unknown as AsyncIterable<number>;
+		const inner = iterable[
+			Symbol.asyncIterator
+		]() as unknown as AsyncIterable<number>;
 		expect(typeof inner[Symbol.asyncIterator]).toBe("function");
 
 		// Reproduce the exact unwrap mediabunny performs.
@@ -567,17 +568,17 @@ describe("video cache: project frame step learning", () => {
 		const keyframeTimes: number[] = [];
 		for (let t = 0; t <= 120; t += 0.5) keyframeTimes.push(t);
 		sinkData.gopIndex = {
-				mediaId: "gap",
-				keyframeTimes,
-				duration: 30,
+			mediaId: "gap",
+			keyframeTimes,
+			duration: 30,
 		};
 
 		// The playhead moved on by a fifth of a second - well inside the
 		// window where walking the iterator beats a new decoder.
 		const target = 1.1;
 		const frame = await internalsOf(cache).resolveFrame({
-				sinkData,
-				time: target,
+			sinkData,
+			time: target,
 		});
 
 		// The caller never blocks on a decode: the stale frame comes back.
@@ -592,11 +593,11 @@ describe("video cache: project frame step learning", () => {
 		expect(sinkData.iterator).not.toBeNull();
 		// The frame landed on the target.
 		expect(sinkData.currentFrame?.timestamp ?? -1).toBeGreaterThanOrEqual(
-				target - 1 / 30,
+			target - 1 / 30,
 		);
 	});
 
-    test("nearestKeyframeFrame hops only when it improves the picture", async () => {
+	test("nearestKeyframeFrame hops only for close keyframes that improve the picture", async () => {
 		const { sink } = createFakeSink({ fps: 30, frames: 1200 });
 		const cache = new VideoCache();
 		const internals = internalsOf(cache);
@@ -610,20 +611,31 @@ describe("video cache: project frame step learning", () => {
 			duration: 40,
 		};
 
-		// Forward jump from 1 → 25: hop to the keyframe at 24.
+		// Forward jump from 1 → 25 with the keyframe at 24: a 1s gap is too
+		// far for a placeholder hop — the exact seek goes direct instead of
+		// decoding a throwaway keyframe first.
 		sinkData.currentFrame = frameCovering(frames, 1);
+		expect(
+			await internals.nearestKeyframeFrame({
+				sinkData,
+				time: 25,
+				generation: 0,
+			}),
+		).toBeNull();
+
+		// Forward jump to 24.2: keyframe at 24 is within hop range.
 		const forward = await internals.nearestKeyframeFrame({
 			sinkData,
-			time: 25,
+			time: 24.2,
 			generation: 0,
 		});
 		expect(forward?.timestamp).toBeCloseTo(24, 3);
 
-		// Backward jump from 24 → 5: hop to the keyframe at 4 (closer than 24).
+		// Backward jump from 24 → 4.2: hop to the keyframe at 4 (closer than 24).
 		sinkData.currentFrame = frameCovering(frames, 24);
 		const backward = await internals.nearestKeyframeFrame({
 			sinkData,
-			time: 5,
+			time: 4.2,
 			generation: 0,
 		});
 		expect(backward?.timestamp).toBeCloseTo(4, 3);
@@ -787,7 +799,9 @@ describe("video cache: project frame step learning", () => {
 		});
 		expect(sinkData.seekGeneration).toBe(genAfterTeleport);
 		if (sinkData.backgroundTask) await sinkData.backgroundTask;
-		expect(sinkData.currentFrame?.timestamp ?? -1).toBeLessThanOrEqual(1 / 30 + 1e-6);
+		expect(sinkData.currentFrame?.timestamp ?? -1).toBeLessThanOrEqual(
+			1 / 30 + 1e-6,
+		);
 	});
 
 	test("hasPendingFetch reflects in-flight background seeks so stale frames are not cached", async () => {
@@ -1013,7 +1027,11 @@ describe("video cache: sink LRU cap", () => {
 			duration: 1 / 30,
 		} as unknown as WrappedCanvas;
 		data.prefetchBuffer = [
-			{ canvas: {}, timestamp: 1, duration: 1 / 30 } as unknown as WrappedCanvas,
+			{
+				canvas: {},
+				timestamp: 1,
+				duration: 1 / 30,
+			} as unknown as WrappedCanvas,
 		];
 		data.prefetching = true;
 		data.iterator = sink.canvases(0);
