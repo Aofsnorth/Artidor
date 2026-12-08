@@ -76,13 +76,21 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     // back toward their own luma, killing coloured fringing on edges.
     var rgb = src.rgb;
     if (spill > 0.0) {
-        let toward_key = normalize(key_rgb - vec3f(0.5));
-        let px_dir = src.rgb - vec3f(0.5);
-        let projection = dot(px_dir, toward_key);
-        if (projection > 0.0) {
-            let suppress = projection * spill * (1.0 - alpha);
-            let luma = vec3f(luma_src);
-            rgb = mix(rgb, luma, clamp(suppress, 0.0, 1.0));
+        let toward_key = key_rgb - vec3f(0.5);
+        let key_len = length(toward_key);
+        // A mid-grey border average has no direction; normalizing its zero
+        // vector would be 0/0, so skip despill in that case.
+        if (key_len > 0.0001) {
+            let px_dir = src.rgb - vec3f(0.5);
+            let projection = dot(px_dir, toward_key / key_len);
+            if (projection > 0.0) {
+                // Weight by the spill amount alone, NOT by (1.0 - alpha):
+                // retained edge/fringe pixels are opaque (alpha == 1),
+                // where the old factor suppressed nothing at all.
+                let suppress = clamp(projection * spill, 0.0, 1.0);
+                let luma = vec3f(luma_src);
+                rgb = mix(rgb, luma, suppress);
+            }
         }
     }
 

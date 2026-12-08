@@ -62,15 +62,19 @@ export const removeBackgroundEffectDefinition: EffectDefinition = {
 			{
 				shader: "remove-background",
 				uniforms: ({ effectParams }) => {
-					const asNumber = (v: unknown, fallback: number): number => {
+					// Authored 0..100, operate as colour-distance fractions.
+					// Clamp before scaling: an out-of-range authored value
+					// (stale project, AI-written params) must not reach the
+					// shader outside its 0..1 domain.
+					const scale = (v: unknown, fallback: number): number => {
 						const n = typeof v === "number" ? v : Number.parseFloat(String(v));
-						return Number.isFinite(n) ? n : fallback;
+						const value = Number.isFinite(n) ? n : fallback;
+						return Math.min(100, Math.max(0, value)) / 100;
 					};
 
-					// Authored 0..100, operate as colour-distance fractions.
-					const tolerance = asNumber(effectParams.tolerance, 25) / 100;
-					const smoothness = asNumber(effectParams.smoothness, 15) / 100;
-					const spill = asNumber(effectParams.spill, 20) / 100;
+					const tolerance = scale(effectParams.tolerance, 25);
+					const smoothness = scale(effectParams.smoothness, 15);
+					const spill = scale(effectParams.spill, 20);
 
 					return {
 						u_tolerance: tolerance,

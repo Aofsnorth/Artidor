@@ -21,6 +21,12 @@ export type DebugState = {
 		trackId: string;
 		type: string;
 		name: string;
+		effects?: Array<{
+			id: string;
+			type: string;
+			params: Record<string, unknown>;
+			enabled: boolean;
+		}>;
 	}>;
 };
 
@@ -93,10 +99,7 @@ export async function bootEditor(page: Page): Promise<void> {
  * because the asset panel uses motion animations that the stability
  * heuristic sometimes flags.
  */
-export async function clickAssetTab(
-	page: Page,
-	label: RegExp,
-): Promise<void> {
+export async function clickAssetTab(page: Page, label: RegExp): Promise<void> {
 	const tab = page.getByRole("button", { name: label }).first();
 	await tab.scrollIntoViewIfNeeded({ timeout: 10_000 });
 	await tab.click({ force: true, timeout: 10_000 });
@@ -117,8 +120,9 @@ export async function runCommand(
 ): Promise<{ ok: boolean; message?: string; data?: unknown }> {
 	return await page.evaluate(
 		async ([n, a]) => {
-			const api = (window as unknown as { __ARTIDOR_API__?: { run: ArtidorApiRun } })
-				.__ARTIDOR_API__;
+			const api = (
+				window as unknown as { __ARTIDOR_API__?: { run: ArtidorApiRun } }
+			).__ARTIDOR_API__;
 			if (!api) throw new Error("__ARTIDOR_API__ missing");
 			return await api.run(n, a);
 		},

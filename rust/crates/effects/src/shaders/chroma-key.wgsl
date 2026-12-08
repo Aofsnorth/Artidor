@@ -46,16 +46,24 @@ fn fragment_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<
 
     // Spill suppression: where the pixel still leans toward the key hue,
     // desaturate it toward luma so green/blue fringing on hair and edges is
-    // pulled back. Strength scales with how "keyed" the pixel is.
+    // pulled back.
     var rgb = src.rgb;
     if (spill > 0.0) {
-        let key_dir = normalize(key.yz - vec2<f32>(0.5, 0.5));
-        let px_dir = px.yz - vec2<f32>(0.5, 0.5);
-        let projection = dot(px_dir, key_dir);
-        if (projection > 0.0) {
-            let suppress = projection * spill * (1.0 - alpha);
-            let luma = vec3<f32>(px.x);
-            rgb = mix(rgb, luma, clamp(suppress, 0.0, 1.0));
+        let key_dir = key.yz - vec2<f32>(0.5, 0.5);
+        let key_len = length(key_dir);
+        // Achromatic key colours (grey/white/black) have no chroma direction;
+        // normalizing their zero vector would be 0/0, so skip despill there.
+        if (key_len > 0.0001) {
+            let px_dir = px.yz - vec2<f32>(0.5, 0.5);
+            let projection = dot(px_dir, key_dir / key_len);
+            if (projection > 0.0) {
+                // Weight by the spill amount alone, NOT by (1.0 - alpha):
+                // the pixels that need despilling are the retained (opaque)
+                // edge and bounce-light pixels, where (1.0 - alpha) is 0.
+                let suppress = clamp(projection, 0.0, 1.0) * spill;
+                let luma = vec3<f32>(px.x);
+                rgb = mix(rgb, luma, suppress);
+            }
         }
     }
 

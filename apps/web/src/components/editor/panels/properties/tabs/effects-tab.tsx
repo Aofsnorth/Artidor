@@ -24,11 +24,30 @@ import {
 	MagicWand05Icon,
 	Copy01Icon,
 	ClipboardIcon,
+	Add01Icon,
 } from "@hugeicons/core-free-icons";
 import { cn } from "@/utils/ui";
 import { Separator } from "@/components/ui/separator";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useAssetsPanelStore } from "@/stores/assets-panel-store";
 import { CopyPasteButtons } from "../components/copy-paste-buttons";
+
+/**
+ * Keying effects offered one-click in this tab. Green-screen removal is the
+ * most common reason to open Effects on a clip, and the only other attach
+ * path was a precision drag from the Assets panel onto the timeline clip —
+ * undiscoverable enough that testers reported "where is the green screen?"
+ * with the clip selected and the Chroma Key card in plain sight.
+ */
+const KEYING_EFFECTS = [
+	{ type: "chroma-key", label: "Chroma Key (Green Screen)" },
+	{ type: "remove-background", label: "Remove Background" },
+] as const;
 
 export function StandaloneEffectTab({
 	element,
@@ -89,7 +108,12 @@ export function ClipEffectsTab({
 		fallback: element,
 	});
 
-	const effects: Effect[] = element.effects ?? [];
+	// Read the list from the live preview element, not the `element` prop:
+	// the tab content is memo-wrapped and the prop object can stay stale
+	// after addClipEffect replaces the clip in the store, which left a
+	// just-added effect invisible until reselection.
+	const effects: Effect[] =
+		(renderElement as VisualElement).effects ?? element.effects ?? [];
 
 	const getRenderParams = ({ effectId }: { effectId: string }): ParamValues => {
 		return (
@@ -159,11 +183,46 @@ export function ClipEffectsTab({
 
 	const hasCopiedEffect = editor.clipboard.hasEffectEntry();
 
+	// One keying pass per clip is enough; hide types already applied.
+	const availableKeyingEffects = KEYING_EFFECTS.filter(
+		(def) =>
+			effectsRegistry.has(def.type) &&
+			!effects.some((effect) => effect.type === def.type),
+	);
+
+	const handleAddKeyingEffect = (effectType: string) => {
+		editor.timeline.addClipEffect({
+			trackId,
+			elementId: element.id,
+			effectType,
+		});
+	};
+
 	return (
 		<div className="flex flex-col h-full">
 			<div className="border-b px-3.5 h-11 shrink-0 flex items-center justify-between">
 				<SectionTitle>Effects</SectionTitle>
 				<div className="flex items-center gap-1">
+					{availableKeyingEffects.length > 0 && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
+									<HugeiconsIcon icon={Add01Icon} className="mr-1 size-3" />
+									Add
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end" className="w-56">
+								{availableKeyingEffects.map((def) => (
+									<DropdownMenuItem
+										key={def.type}
+										onClick={() => handleAddKeyingEffect(def.type)}
+									>
+										{def.label}
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)}
 					<CopyPasteButtons
 						category="Effects"
 						extract={(el) =>
@@ -187,7 +246,13 @@ export function ClipEffectsTab({
 				</div>
 			</div>
 			{effects.length === 0 ? (
-				<EmptyView />
+				<EmptyView
+					onAddGreenScreen={
+						availableKeyingEffects.some((def) => def.type === "chroma-key")
+							? () => handleAddKeyingEffect("chroma-key")
+							: undefined
+					}
+				/>
 			) : (
 				<ul className="flex flex-col gap-3 px-3.5 py-3">
 					{effects.map((effect, index) => {
@@ -245,7 +310,7 @@ export function ClipEffectsTab({
 	);
 }
 
-function EmptyView() {
+function EmptyView({ onAddGreenScreen }: { onAddGreenScreen?: () => void }) {
 	const setActiveTab = useAssetsPanelStore((s) => s.setActiveTab);
 
 	return (
@@ -261,8 +326,13 @@ function EmptyView() {
 					Add effects to this layer from the Assets panel.
 				</p>
 			</div>
+			{onAddGreenScreen && (
+				<Button variant="default" size="sm" onClick={onAddGreenScreen}>
+					Add green screen (Chroma Key)
+				</Button>
+			)}
 			<Button
-				variant="default"
+				variant="secondary"
 				size="sm"
 				onClick={() => setActiveTab("effects")}
 			>

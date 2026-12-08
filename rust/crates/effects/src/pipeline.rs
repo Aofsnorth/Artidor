@@ -2057,4 +2057,63 @@ mod tests {
 
         assert_eq!(buffer.scalars, [0.4, 0.0, 0.0, 0.0]);
     }
+
+    #[test]
+    fn chroma_key_uniforms_pack_into_direction_and_scalars() {
+        use crate::UniformValue;
+
+        let mut uniforms = std::collections::HashMap::new();
+        uniforms.insert(
+            "u_key_color".to_string(),
+            UniformValue::Vector(vec![0.1, 0.5, 0.9]),
+        );
+        uniforms.insert("u_similarity".to_string(), UniformValue::Number(0.25));
+        uniforms.insert("u_smoothness".to_string(), UniformValue::Number(0.1));
+        uniforms.insert("u_spill".to_string(), UniformValue::Number(0.3));
+
+        let pass = EffectPass {
+            shader: "chroma-key".to_string(),
+            uniforms,
+        };
+
+        let buffer = pack_effect_uniforms(&pass, 1920, 1080).unwrap();
+
+        // R/G ride in `direction`, B + the three knobs fill `scalars` — the
+        // exact slots chroma-key.wgsl reads. A swap here keys the wrong hue.
+        assert_eq!(buffer.direction, [0.1, 0.5]);
+        assert_eq!(buffer.scalars, [0.9, 0.25, 0.1, 0.3]);
+    }
+
+    #[test]
+    fn chroma_key_missing_uniform_is_an_error_not_a_panic() {
+        let pass = EffectPass {
+            shader: "chroma-key".to_string(),
+            uniforms: std::collections::HashMap::new(),
+        };
+
+        assert!(matches!(
+            pack_effect_uniforms(&pass, 1920, 1080),
+            Err(EffectsError::MissingUniform { .. })
+        ));
+    }
+
+    #[test]
+    fn remove_background_uniforms_pack_into_scalars() {
+        use crate::UniformValue;
+
+        let mut uniforms = std::collections::HashMap::new();
+        uniforms.insert("u_tolerance".to_string(), UniformValue::Number(0.25));
+        uniforms.insert("u_smoothness".to_string(), UniformValue::Number(0.15));
+        uniforms.insert("u_spill".to_string(), UniformValue::Number(0.2));
+
+        let pass = EffectPass {
+            shader: "remove-background".to_string(),
+            uniforms,
+        };
+
+        let buffer = pack_effect_uniforms(&pass, 1920, 1080).unwrap();
+
+        assert_eq!(buffer.direction, [0.0, 0.0]);
+        assert_eq!(buffer.scalars, [0.25, 0.15, 0.2, 0.0]);
+    }
 }

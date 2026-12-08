@@ -143,7 +143,7 @@ ${aiPersonality ? `\n# Personality\n${aiPersonality}\n` : ""}
 
 # Background removal & keying (IMPORTANT)
 - "remove background", "cut out subject", "isolate subject", "drop backdrop", "hapus background" → use add_clip_effect with effectType "remove-background". Auto-detects the background colour from frame borders and keys it out. Works best on uniform/contrasting backdrops (white wall, grey wall, sky, solid sheet). Params: tolerance (0..100, default 25), smoothness/edge softness (0..100, default 15), spill suppression (0..100, default 20).
-- "green screen", "chroma key", "blue screen" → use add_clip_effect with effectType "chroma-key" and set keyColor to the screen colour.
+- "green screen", "chroma key", "blue screen" → use add_clip_effect with effectType "chroma-key" and params {keyColor:"#00ff00"} (use "#0000ff" for a blue screen; keyColor must be a hex colour like "#00b300" sampled from the actual screen). Optional params: similarity (0..100, default 25), smoothness (0..100, default 10), spill suppression (0..100, default 30).
 - "cut out person", "remove person background", "segment person" → use add_clip_effect with effectType "cutout-person" (ML person segmentation, best for people/talking-head).
 - "AI cutout", "remove any background", "cut out object/product" → use the ai_cutout tool (general-subject ML, one-shot pre-process that produces a transparent asset).
 

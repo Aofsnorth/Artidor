@@ -23,6 +23,17 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW: WhatsNewEntry[] = [
 	{
+		id: "2026-12-08-green-screen-chroma-key",
+		date: "2026-12-08",
+		tag: "feature",
+		title: "Green screen (Chroma Key) applies cleanly to a clip in one click",
+		items: [
+			"Select a video or image clip and open its Effects tab: an Add menu (and an 'Add green screen (Chroma Key)' button when the clip has no effects) now attaches Chroma Key or Remove Background directly to that clip. Previously the only attach path was dragging the effect card onto the timeline clip, and the card's + button created a detached 5-second effect-track block instead.",
+			"Chroma Key got a correctness pass: the default similarity now covers lit green screens without eating subject greens, key colours accept #rgb shorthand and named colours (invalid values fall back to screen green instead of keying a garbled hue), out-of-range knobs are clamped, spill suppression actually applies to retained edge pixels, and a rejected effect pass renders the frame without effects instead of freezing the preview.",
+			"The AI co-pilot's add_clip_effect now honours params, so 'blue screen' really keys blue: params {keyColor:\"#0000ff\"} are applied on top of the effect defaults instead of being discarded.",
+		],
+	},
+	{
 		id: "2026-11-11-site-metadata-and-third-party-cleanup",
 		date: "2026-11-11",
 		tag: "improvement",
@@ -36,7 +47,8 @@ export const WHATS_NEW: WhatsNewEntry[] = [
 		id: "2026-11-05-prismatic-landing-and-preview-engine",
 		date: "2026-11-05",
 		tag: "performance",
-		title: "Prismatic optical landing experience, GOP-aware preview engine, and multi-hour timeline zoom",
+		title:
+			"Prismatic optical landing experience, GOP-aware preview engine, and multi-hour timeline zoom",
 		items: [
 			"Rebuilt the landing page around a Prismatic Optical Darkroom and Exhibition Poster design language with spectral dispersion glass plates, halated editorial serif typography, and telemetry overlays.",
 			"Upgraded the preview pipeline with GOP-aware decode scheduling (Vidformer/Scanner) and dual-phase interactive scrubbing resolution (LoHi), eliminating 1-second repeat loops on rapid playhead teleports while preserving L1 ImageBitmap scrub caches across background frame refinements.",

@@ -68,6 +68,7 @@ No manifesto. No "rethinking the creative process." Just a tool that works.
 - **Multi-track composition** — main, overlay, audio tracks; independent blend modes
 - **Inspector** — transform, opacity, blend mode, effects, masks, audio per element
 - **Effect library** — procedural effects (blur, glitch, color grade, particle, typography)
+- **Green screen / keying** — Chroma Key per clip (key colour, similarity, edge softness, spill suppression) from the clip's Effects tab, plus auto "Remove Background" that samples the frame borders. Keyed areas composite over the layers below in preview and export
 - **Transitions** — fade, wipe, slide, morph, plus 30+ presets
 - **Captions** — auto-detect speech, editable in-line
 - **Color grading** — wheels, scopes, LUTs, curves

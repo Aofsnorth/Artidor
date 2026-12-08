@@ -444,12 +444,13 @@ export const ALL_TOOLS: RegisteredTool[] = [
 		"effect",
 		"add_clip_effect",
 		"add_clip_effect",
-		"Add an effect to a clip. effectType is the registry key, e.g. 'blur', 'glow', 'glitch'.",
+		"Add an effect to a clip. effectType is the registry key, e.g. 'blur', 'glow', 'glitch', 'chroma-key'. Optional params are applied on top of the effect's defaults (e.g. {\"keyColor\":\"#0000ff\"} for a blue screen).",
 		objectSchema(
 			{
 				trackId: { type: "string" },
 				elementId: { type: "string" },
 				effectType: { type: "string" },
+				params: { type: "object", additionalProperties: true },
 			},
 			["trackId", "elementId", "effectType"],
 		),

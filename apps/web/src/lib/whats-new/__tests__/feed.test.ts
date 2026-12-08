@@ -56,11 +56,9 @@ describe("WHATS_NEW feed (real entries)", () => {
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
-	test("the newest entry describes the site metadata and third-party cleanup", () => {
+	test("the newest entry describes the green screen chroma key work", () => {
 		// Guards against accidentally pushing a newer entry above this
 		// one without updating the assertion.
-		expect(getLatestWhatsNewId()).toBe(
-			"2026-11-11-site-metadata-and-third-party-cleanup",
-		);
+		expect(getLatestWhatsNewId()).toBe("2026-12-08-green-screen-chroma-key");
 	});
 });

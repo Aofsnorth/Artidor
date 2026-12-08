@@ -876,11 +876,31 @@ const HANDLERS: Record<string, Handler> = {
 
 	/* -------------------------------- effect ----------------------------- */
 	add_clip_effect: async (editor, args) => {
+		const trackId = asString(args.trackId);
+		const elementId = asString(args.elementId);
 		const id = editor.timeline.addClipEffect({
-			trackId: asString(args.trackId),
-			elementId: asString(args.elementId),
+			trackId,
+			elementId,
 			effectType: asString(args.effectType),
 		});
+		// Optional initial params (e.g. chroma-key keyColor for a blue
+		// screen). addClipEffect seeds definition defaults only, so apply
+		// the caller's params through the same update path a follow-up
+		// update_clip_effect_params call would take. These were silently
+		// discarded before, which made a blue screen key out green.
+		const params = args.params;
+		if (
+			params &&
+			typeof params === "object" &&
+			Object.keys(params).length > 0
+		) {
+			editor.timeline.updateClipEffectParams({
+				trackId,
+				elementId,
+				effectId: id,
+				params,
+			});
+		}
 		return { ok: true, message: `Added effect`, data: { id } };
 	},
 

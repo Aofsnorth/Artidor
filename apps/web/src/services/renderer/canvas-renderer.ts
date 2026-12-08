@@ -1,6 +1,7 @@
 import type { FrameRate } from "artidor-wasm";
 import type { AnyBaseNode } from "./nodes/base-node";
 import { buildFrameDescriptor } from "./compositor/frame-descriptor";
+import type { FrameDescriptor } from "./compositor/types";
 import { compositor } from "./compositor/unified-compositor";
 import { resolveRenderTree } from "./resolve";
 
@@ -33,7 +34,46 @@ const MAX_TEXTURE_DIM = 8192;
 
 export function clampTextureDimension(value: number): number {
 	if (!Number.isFinite(value)) return MIN_TEXTURE_DIM;
-	return Math.min(MAX_TEXTURE_DIM, Math.max(MIN_TEXTURE_DIM, Math.round(value)));
+	return Math.min(
+		MAX_TEXTURE_DIM,
+		Math.max(MIN_TEXTURE_DIM, Math.round(value)),
+	);
+}
+
+/**
+ * Error strings the Rust effects pipeline raises for a bad pass
+ * (`EffectsError` in rust/crates/effects/src/pipeline.rs, surfaced to JS
+ * as a plain string by the wasm boundary). None of them match the
+ * device-loss substrings handled below, so without this guard a single
+ * malformed pass (stale project data writing uniforms a shader does not
+ * accept) aborted every frame identically and froze the preview on its
+ * last good frame — silently, with no log.
+ */
+const EFFECT_PASS_ERROR_MARKERS = [
+	"Missing uniform",
+	"Unknown effect shader",
+	"does not support uniform",
+	"must be a number",
+	"must be a vector of length",
+	"At least one effect pass is required",
+];
+
+export function isEffectPassError(message: string): boolean {
+	return EFFECT_PASS_ERROR_MARKERS.some((marker) => message.includes(marker));
+}
+
+/**
+ * Removes every effect pass from a frame in place: layer items keep their
+ * texture/transform/mask with no passes, scene-effect items are dropped
+ * entirely. Used to re-render a frame the effects pipeline rejected, so
+ * the rest of the composite (layers, masks, blending) still presents
+ * instead of freezing on a stale frame.
+ */
+export function stripEffectPasses(frame: FrameDescriptor): void {
+	for (const item of frame.items) {
+		item.effectPassGroups = [];
+	}
+	frame.items = frame.items.filter((item) => item.type !== "sceneEffect");
 }
 
 export type CanvasRendererParams = {
@@ -195,12 +235,24 @@ export class CanvasRenderer {
 			compositor.render(frame);
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
+			if (isEffectPassError(msg)) {
+				// A rejected effect pass must not freeze the frame: strip the
+				// passes and present the rest of the composite unkeyed/ungraded
+				// for this frame. The warning names the offending pass so the
+				// project/data bug is diagnosable instead of silent.
+				console.warn(
+					"[renderer] Effect pass rejected; rendering frame without effects:",
+					msg,
+				);
+				stripEffectPasses(frame);
+				compositor.render(frame);
+			}
 			// `unreachable` is what a Rust panic actually THROWS in JS —
 			// wasm-bindgen cannot unwind, so the "panicked at ..." text only
 			// reaches the console via console_error_panic_hook and is never
 			// part of the error object. Matching "panicked" alone let every
 			// real wasm trap escape this guard and break the render loop.
-			if (
+			else if (
 				msg.includes("createBuffer") ||
 				msg.includes("device is lost") ||
 				msg.includes("GPUDevice") ||

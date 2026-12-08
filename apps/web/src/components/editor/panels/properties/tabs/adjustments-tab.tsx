@@ -45,7 +45,11 @@ export function AdjustmentsTab({
 		fallback: element,
 	});
 
-	const allEffects: Effect[] = element.effects ?? [];
+	// Live element, not the `element` prop — see ClipEffectsTab: the memo-
+	// wrapped tab content can hold a stale prop after addClipEffect, so a
+	// just-added adjustment would not appear until reselection.
+	const allEffects: Effect[] =
+		(renderElement as VisualElement).effects ?? element.effects ?? [];
 	const adjustments = allEffects.filter((ef) =>
 		isAdjustmentEffect({ effectType: ef.type }),
 	);
