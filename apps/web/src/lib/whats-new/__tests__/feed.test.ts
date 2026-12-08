@@ -56,9 +56,11 @@ describe("WHATS_NEW feed (real entries)", () => {
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
-	test("the newest entry describes the green screen chroma key work", () => {
+	test("the newest entry describes photo previews and the performance pass", () => {
 		// Guards against accidentally pushing a newer entry above this
 		// one without updating the assertion.
-		expect(getLatestWhatsNewId()).toBe("2026-12-08-green-screen-chroma-key");
+		expect(getLatestWhatsNewId()).toBe(
+			"2026-12-08-photo-previews-performance-pass",
+		);
 	});
 });
