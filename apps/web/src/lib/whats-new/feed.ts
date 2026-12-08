@@ -31,6 +31,7 @@ export const WHATS_NEW: WhatsNewEntry[] = [
 			"Catalog previews are no longer flat gradients: Effects, Elements, Transitions, Overlays, Motion and Adjust cards now sit on real photo scenes (Adjust grades now preview on a photograph instead of a rainbow gradient, Effects has a proper green-screen test backdrop so keying is legible at a glance, and Transitions/Motion fill their cards edge-to-edge).",
 			"A 100-agent performance audit of the preview, export, effects and storage paths landed its top fixes: blur shaders skip taps beyond ~3 sigma and outside the active radius (Lens Blur now actually blurs — its radius was capped at 0.04 texels), off-screen images/stickers no longer decode every frame, raster and image-decode caches are byte-budgeted instead of entry-counted, scene saves batch into one IndexedDB transaction and skip re-serializing unchanged scenes, and GPU recovery stops retry-looping after repeated failures instead of hammering at frame rate.",
 			"Export timing now breaks out the VideoFrame snapshot cost separately from render and encode wait, so future export tuning starts from measured buckets instead of guesses.",
+			"Seeking across the timeline (e.g. from 0s to the 10-minute mark) is snappier: far jumps no longer sit behind the scrub-settle hold or decode a throwaway keyframe placeholder first, and pre-warming an upcoming clip fires once instead of every frame.",
 		],
 	},
 	{

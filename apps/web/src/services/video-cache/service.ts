@@ -5,11 +5,7 @@ import {
 	CanvasSink,
 	type WrappedCanvas,
 } from "mediabunny";
-import {
-	buildGOPIndex,
-	findNearestKeyframe,
-	type GOPIndex,
-} from "./gop-index";
+import { buildGOPIndex, findNearestKeyframe, type GOPIndex } from "./gop-index";
 
 /**
  * Scrub settle window: while the playhead is being dragged, seek requests
@@ -30,6 +26,17 @@ export const SCRUB_SETTLE_WINDOW_MS = SCRUB_SETTLE_MS;
  * picture would hold the previous moment of the clip for the whole window.
  */
 const ISOLATED_REQUEST_MS = 40;
+
+/**
+ * During a scrub drag the settle window holds the picture until the drag
+ * pauses. That is right for small movements, but for a jump of many
+ * seconds (0s → 10 min across the ruler) it reads as a freeze on the old
+ * frame for the whole drag. Past this distance from the fetch's starting
+ * target, stop settling and fetch the newest position immediately (the
+ * keyframe hop lands a nearby placeholder quickly; the exact frame
+ * follows via the trailing-fetch loop).
+ */
+const FAR_JUMP_SETTLE_BYPASS_SECONDS = 10;
 
 /**
  * Number of frames to prefetch ahead of the playhead during forward
@@ -158,6 +165,13 @@ interface VideoSinkData {
 	 */
 	gopIndex: GOPIndex | null;
 	/**
+	 * In-flight GOP index build for this sink, or null once settled/never
+	 * started. The keyframe hop awaits this briefly (see
+	 * `awaitGopIndex`) so a first far seek right after import can still
+	 * use the index instead of mediabunny's cold packet scan.
+	 */
+	gopBuildPromise: Promise<void> | null;
+	/**
 	 * Project frame step in seconds of SOURCE time, learned from the deltas
 	 * between consecutive `getFrameAt` calls. 0 = not known yet, in which case
 	 * prefetch falls back to walking consecutive source frames.
@@ -168,59 +182,55 @@ interface VideoSinkData {
 	/** Duration of the last source frame seen, used to keep the grid spacing
 	 * at least one source frame so it never clones the same frame twice. */
 	sourceFrameDuration: number;
-		/** Monotonic counter: higher means this sink was used more recently. */
-		lastUsedAt: number;
-			/** In-flight `getFrameAt` / `prewarm` calls. LRU eviction skips these. */
-		activeRequests: number;
-		/**
-		 * Running background catch-up decode (stale-serve playback). Null when
-		 * idle; rapid scrub requests only record `pendingExactTime` while this
-		 * runs, and the trailing fetch targets the newest position.
-		 */
-		backgroundTask: Promise<void> | null;
-		/**
-		 * Newest requested frame time while a background fetch is running.
-		 * Debounces rapid scrubbing into one trailing fetch per settle.
-		 */
-		pendingExactTime: number | null;
-		/** performance.now() of the most recent getFrameAt (scrub-settle input). */
-		lastRequestAt: number;
-		/** Whether the most recent getFrameAt was a forward playback step. */
-		lastRequestForward: boolean;
-		/**
-		 * Whether the most recent getFrameAt arrived in isolation — no sibling
-		 * request right before it. An isolated request starts a new gesture and
-		 * skips the scrub-settle window.
-		 */
-		isolatedRequest: boolean;
-		/**
-		 * performance.now() when the running `backgroundTask` started, 0 when
-		 * idle. A fetch that never settles — a decoder parked on a seek that
-		 * cannot land, e.g. after jumping to the very end of a clip — used to
-		 * leave `backgroundTask` set forever, so every later request only
-		 * recorded its position and the preview stayed frozen on the old frame
-		 * while the audio carried on. The watchdog in `getFrameAt` uses this to
-		 * abandon such a fetch.
-		 */
-		backgroundTaskStartedAt: number;
-		/**
-		 * Identifies the current `backgroundTask`. A watchdog restart replaces the
-		 * promise while the abandoned one is still unwinding; its `finally` must
-		 * not clear the state of the fetch that replaced it.
-		 */
-		backgroundTaskId: number;
-	}
+	/** Monotonic counter: higher means this sink was used more recently. */
+	lastUsedAt: number;
+	/** In-flight `getFrameAt` / `prewarm` calls. LRU eviction skips these. */
+	activeRequests: number;
+	/**
+	 * Running background catch-up decode (stale-serve playback). Null when
+	 * idle; rapid scrub requests only record `pendingExactTime` while this
+	 * runs, and the trailing fetch targets the newest position.
+	 */
+	backgroundTask: Promise<void> | null;
+	/**
+	 * Newest requested frame time while a background fetch is running.
+	 * Debounces rapid scrubbing into one trailing fetch per settle.
+	 */
+	pendingExactTime: number | null;
+	/** performance.now() of the most recent getFrameAt (scrub-settle input). */
+	lastRequestAt: number;
+	/** Whether the most recent getFrameAt was a forward playback step. */
+	lastRequestForward: boolean;
+	/**
+	 * Whether the most recent getFrameAt arrived in isolation — no sibling
+	 * request right before it. An isolated request starts a new gesture and
+	 * skips the scrub-settle window.
+	 */
+	isolatedRequest: boolean;
+	/**
+	 * performance.now() when the running `backgroundTask` started, 0 when
+	 * idle. A fetch that never settles — a decoder parked on a seek that
+	 * cannot land, e.g. after jumping to the very end of a clip — used to
+	 * leave `backgroundTask` set forever, so every later request only
+	 * recorded its position and the preview stayed frozen on the old frame
+	 * while the audio carried on. The watchdog in `getFrameAt` uses this to
+	 * abandon such a fetch.
+	 */
+	backgroundTaskStartedAt: number;
+	/**
+	 * Identifies the current `backgroundTask`. A watchdog restart replaces the
+	 * promise while the abandoned one is still unwinding; its `finally` must
+	 * not clear the state of the fetch that replaced it.
+	 */
+	backgroundTaskId: number;
+}
 
 /**
  * Frame source used by the prefetch pipeline. `canvasesAtTimestamps` yields
  * `null` for a project-frame time that has no frame (e.g. past the last
  * frame of the clip), `canvases` never does.
  */
-type PrefetchIterator = AsyncGenerator<
-	WrappedCanvas | null,
-	void,
-	unknown
->;
+type PrefetchIterator = AsyncGenerator<WrappedCanvas | null, void, unknown>;
 
 /** Backpressure state for one project-frame grid. */
 interface GridState {
@@ -259,6 +269,22 @@ function resolveDecodeSize({
 }
 
 const FORWARD_ITERATE_WINDOW_SECONDS = 8;
+
+/**
+ * A keyframe hop is only worthwhile as a placeholder when the keyframe is
+ * close to the target. Beyond this gap the hop's decode competes with the
+ * exact seek for the same decoder and the placeholder frame is too far
+ * from the requested moment to help — go straight to the exact seek.
+ */
+const KEYFRAME_HOP_MAX_GAP_SECONDS = 2;
+
+/**
+ * How long a far seek may wait for the background GOP-index build before
+ * giving up on the keyframe hop and using mediabunny's internal seek.
+ * The build is metadata-only (~50-200 ms typical); 250 ms caps the wait
+ * well below the decode it saves on long files.
+ */
+const GOP_BUILD_WAIT_MS = 250;
 
 /**
  * Largest forward gap that is cheaper to close with the existing prefetch
@@ -429,7 +455,9 @@ export class VideoCache {
 		// tick: it must not wait for the settle window.
 		const now = performance.now();
 		const sinceLastRequest =
-			sinkData.lastRequestAt <= 0 ? Number.POSITIVE_INFINITY : now - sinkData.lastRequestAt;
+			sinkData.lastRequestAt <= 0
+				? Number.POSITIVE_INFINITY
+				: now - sinkData.lastRequestAt;
 		const isolatedRequest = sinceLastRequest > ISOLATED_REQUEST_MS;
 		sinkData.lastRequestAt = now;
 		sinkData.lastRequestForward = isForwardStep;
@@ -734,6 +762,7 @@ export class VideoCache {
 		const task = (async () => {
 			let target = time;
 			for (;;) {
+				const settleStartTarget = target;
 				while (
 					!sinkData.lastRequestForward &&
 					!sinkData.isolatedRequest &&
@@ -746,6 +775,14 @@ export class VideoCache {
 						target = pending;
 					}
 					if (sinkData.lastRequestForward) break; // playback resumed
+					// Far jump during the drag: don't keep holding the stale
+					// frame for the whole settle window — fetch now.
+					if (
+						Math.abs(target - settleStartTarget) >
+						FAR_JUMP_SETTLE_BYPASS_SECONDS
+					) {
+						break;
+					}
 				}
 
 				// Yield a single microtask so synchronous bursts in the same tick
@@ -948,10 +985,7 @@ export class VideoCache {
 			// CapCut-level seek performance.
 			let frame = await sinkData.sink.getCanvas(time);
 			if (!frame && time > 0 && sinkData.seekGeneration === generation) {
-				const stepBack = Math.max(
-					sinkData.sourceFrameDuration || 1 / 30,
-					0.04,
-				);
+				const stepBack = Math.max(sinkData.sourceFrameDuration || 1 / 30, 0.04);
 				const boundedEnd =
 					sinkData.gopIndex && sinkData.gopIndex.duration > 0
 						? Math.min(time, sinkData.gopIndex.duration)
@@ -1165,7 +1199,7 @@ export class VideoCache {
 		}
 
 		sinkData.prefetching = true;
-	sinkData.prefetchPromise = this.prefetchNextFrame({ sinkData });
+		sinkData.prefetchPromise = this.prefetchNextFrame({ sinkData });
 	}
 
 	/** Source time the next grid should start from. */
@@ -1242,10 +1276,38 @@ export class VideoCache {
 	/**
 	 * Fetch the frame at the nearest keyframe at-or-before `time` — a
 	 * single-frame decode that lands within ~10-30 ms even for a jump of
-	 * minutes (the exact frame may need a full GOP walk). Returns null when
-	 * the GOP index isn't ready, the hop wouldn't improve the picture, or
-	 * the sink moved on.
+	 * minutes (the exact frame may need a full GOP walk). Waits briefly
+	 * for an in-flight GOP build (`awaitGopIndex`); returns null when the
+	 * index still isn't ready, the keyframe is too far before the target
+	 * to be a useful placeholder, the hop wouldn't improve the picture,
+	 * or the sink moved on.
 	 */
+	/**
+	 * Waits (briefly) for the background GOP build when a far seek arrives
+	 * before it lands, so the first jump after import can still hop to a
+	 * keyframe instead of mediabunny's cold packet scan. Returns null on
+	 * timeout, build failure, or a superseded generation.
+	 */
+	private async awaitGopIndex({
+		sinkData,
+		generation,
+	}: {
+		sinkData: VideoSinkData;
+		generation: number;
+	}): Promise<GOPIndex | null> {
+		if (sinkData.gopIndex) return sinkData.gopIndex;
+		const pending = sinkData.gopBuildPromise;
+		if (!pending) return null;
+		await Promise.race([
+			pending,
+			new Promise((resolve) => {
+				setTimeout(resolve, GOP_BUILD_WAIT_MS);
+			}),
+		]);
+		if (sinkData.seekGeneration !== generation) return null;
+		return sinkData.gopIndex;
+	}
+
 	private async nearestKeyframeFrame({
 		sinkData,
 		time,
@@ -1255,12 +1317,16 @@ export class VideoCache {
 		time: number;
 		generation: number;
 	}): Promise<WrappedCanvas | null> {
-		const gop = sinkData.gopIndex;
+		const gop = await this.awaitGopIndex({ sinkData, generation });
 		if (!gop) return null;
 		const keyframeTime = findNearestKeyframe(time, gop);
 		if (keyframeTime === null) return null;
 		// Practically on target — the exact fetch below is cheap enough.
 		if (time - keyframeTime < 1 / 1000) return null;
+		// Keyframe too far before the target: its placeholder frame is
+		// misleadingly distant and its decode would compete with the exact
+		// seek for the same decoder. Go straight to the exact fetch.
+		if (time - keyframeTime > KEYFRAME_HOP_MAX_GAP_SECONDS) return null;
 		// Only hop when it actually moves the picture closer to the target
 		// than the frame already on screen (works for forward and backward
 		// jumps alike).
@@ -1417,6 +1483,7 @@ export class VideoCache {
 				maxDim,
 				seekGeneration: 0,
 				gopIndex: null,
+				gopBuildPromise: null,
 				frameStepSeconds: 0,
 				lastRequestedTime: Number.NaN,
 				sourceFrameDuration: 0,
@@ -1442,7 +1509,7 @@ export class VideoCache {
 			// lets the first frame display as soon as it can be decoded.
 			const sinkData = this.sinks.get(mediaId);
 			if (sinkData) {
-				void buildGOPIndex({ file, mediaId })
+				sinkData.gopBuildPromise = buildGOPIndex({ file, mediaId })
 					.then((index) => {
 						// The sink may have been cleared/rebuilt (e.g. a preview
 						// quality change) while we were scanning; only attach the
@@ -1453,6 +1520,9 @@ export class VideoCache {
 					})
 					.catch((err) => {
 						console.warn("GOP index build failed:", mediaId, err);
+					})
+					.finally(() => {
+						sinkData.gopBuildPromise = null;
 					});
 			}
 		} catch (error) {

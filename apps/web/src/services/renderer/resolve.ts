@@ -51,10 +51,27 @@ import type {
 export type ResolveContext = {
 	renderer: CanvasRenderer;
 	time: number;
+	/** Tree root, retained so the live-media set can be computed lazily. */
+	rootNode?: AnyBaseNode;
 	/** MediaIds with a currently-live clip at this frame — pre-warm skips them
-	 * so background seeks never disturb the decoder serving the visible cut. */
+	 * so background seeks never disturb the decoder serving the visible cut.
+	 * Computed lazily on first pre-warm candidate (see resolveVideoNode):
+	 * most frames have no upcoming clip in the pre-warm window and never
+	 * pay the full-tree walk. */
 	liveMediaIds?: ReadonlySet<string>;
 };
+
+/**
+ * Last pre-warm issued per video node (edge-trigger dedupe). Without this,
+ * every frame the playhead spends inside the 3 s lookahead window called
+ * `videoCache.prewarm` again (~60 calls/s/clip), each re-entering sink
+ * ensure/touch paths. Entries expire after 30 s so a looped-back clip
+ * whose sink was evicted in the meantime still gets pre-warmed.
+ */
+const lastPrewarmByNode = new WeakMap<
+	object,
+	{ mediaId: string; trimStart: number; maxDim: number | undefined; at: number }
+>();
 
 export async function resolveRenderTree({
 	node,
@@ -70,6 +87,7 @@ export async function resolveRenderTree({
 		context: {
 			renderer,
 			time,
+			rootNode: node,
 		},
 	});
 }
@@ -81,16 +99,11 @@ async function resolveNode({
 	node: AnyBaseNode;
 	context: ResolveContext;
 }): Promise<void> {
-	// Collect the mediaIds visible at this exact frame BEFORE resolving, so
-	// lookahead pre-warm can skip sinks that are actively decoding the live
-	// cut. Split halves share one sink — seeking it for the upcoming half
-	// while the current half still plays would thrash the iterator and
-	// stutter every transition, with or without effects.
-	if (node.children.length > 0 && !context.liveMediaIds) {
-		context = {
-			...context,
-			liveMediaIds: collectLiveMediaIds(node, context.time),
-		};
+	// The live-media set is computed lazily in resolveVideoNode only when a
+	// pre-warm candidate actually appears (see there) — collecting it here
+	// walked the whole tree every frame even when nothing was upcoming.
+	if (!context.rootNode) {
+		context = { ...context, rootNode: node };
 	}
 	if (node instanceof VideoNode) {
 		node.resolved = await resolveVideoNode({ node, context });
@@ -229,21 +242,51 @@ async function resolveVideoNode({
 }): Promise<ResolvedVisualSourceNodeState | null> {
 	const clipTime = context.time - node.params.timeOffset;
 	if (clipTime < 0) {
-		// Skip pre-warm for media that is live right now: the sink is busy
-		// decoding the visible cut, and a background seek would tear down
-		// its iterator + prefetch buffer mid-playback. Split halves share
-		// one sink, so prewarming the upcoming half would thrash the decoder
-		// serving the current half — stuttering every transition, with or
-		// without effects. Different-media cuts can still stall 150-500ms
-		// on first decode, so only those are pre-decoded ahead of the cut.
-		if (context.liveMediaIds?.has(node.params.mediaId)) return null;
 		if (clipTime >= -3 * TICKS_PER_SECOND) {
-			void videoCache.prewarm({
-				mediaId: node.params.mediaId,
-				file: node.params.file,
-				time: mediaTimeToSeconds({ time: Math.round(node.params.trimStart) }),
-				maxDim: context.renderer.maxSourceDim,
-			});
+			// Lazily collect live mediaIds only now that a pre-warm candidate
+			// exists. Skip pre-warm for media that is live right now: the sink
+			// is busy decoding the visible cut, and a background seek would
+			// tear down its iterator + prefetch buffer mid-playback. Split
+			// halves share one sink, so prewarming the upcoming half would
+			// thrash the decoder serving the current half — stuttering every
+			// transition, with or without effects. Different-media cuts can
+			// still stall 150-500ms on first decode, so only those are
+			// pre-decoded ahead of the cut.
+			if (!context.liveMediaIds && context.rootNode) {
+				context.liveMediaIds = collectLiveMediaIds(
+					context.rootNode,
+					context.time,
+				);
+			}
+			if (!context.liveMediaIds?.has(node.params.mediaId)) {
+				// Edge-triggered: pre-warm once per (node, trim, cap) instead of
+				// every frame spent inside the lookahead window.
+				const maxDim = context.renderer.maxSourceDim;
+				const now = performance.now();
+				const last = lastPrewarmByNode.get(node);
+				if (
+					!last ||
+					last.mediaId !== node.params.mediaId ||
+					last.trimStart !== node.params.trimStart ||
+					last.maxDim !== maxDim ||
+					now - last.at > 30_000
+				) {
+					lastPrewarmByNode.set(node, {
+						mediaId: node.params.mediaId,
+						trimStart: node.params.trimStart,
+						maxDim,
+						at: now,
+					});
+					void videoCache.prewarm({
+						mediaId: node.params.mediaId,
+						file: node.params.file,
+						time: mediaTimeToSeconds({
+							time: Math.round(node.params.trimStart),
+						}),
+						maxDim,
+					});
+				}
+			}
 		}
 		return null;
 	}
