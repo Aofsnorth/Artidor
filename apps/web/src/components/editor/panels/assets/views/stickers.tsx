@@ -35,6 +35,7 @@ import {
 	ALL_CATEGORY,
 	CategoryBar,
 } from "@/components/editor/panels/assets/views/category-bar";
+import { CatalogPreviewScene } from "@/components/editor/panels/assets/views/components/catalog-preview";
 import { CatalogSearch } from "@/components/editor/panels/assets/views/components/catalog-search";
 
 const STICKER_CATEGORY_KEYS: Exclude<StickerCategory, "all">[] = [
@@ -474,13 +475,17 @@ function PresetStickerItem({ item }: { item: PresetSticker }) {
 			<DraggableItem
 				name={item.name}
 				preview={
-					<div className="flex size-full items-center justify-center rounded-sm bg-accent p-3">
+					<div className="relative flex size-full items-center justify-center overflow-hidden rounded-sm bg-accent p-3">
+						<CatalogPreviewScene seed={`elements:${item.id}`} />
+						<div aria-hidden className="absolute inset-0 bg-black/25" />
 						{item.asset.kind === "emoji" ? (
-							<span className="text-4xl leading-none">{item.asset.char}</span>
+							<span className="relative z-10 text-4xl leading-none">
+								{item.asset.char}
+							</span>
 						) : (
 							<svg
 								viewBox={item.asset.viewBox}
-								className="size-full"
+								className="relative z-10 size-full"
 								aria-hidden="true"
 							>
 								{item.asset.paths.map((d) => (
@@ -523,14 +528,6 @@ interface StickerItemProps {
 	shouldCapSize?: boolean;
 	containerClassName?: string;
 }
-
-const STICKER_PREVIEW_BACKDROP: CSSProperties = {
-	backgroundColor: "rgba(24, 24, 27, 0.92)",
-	backgroundImage:
-		"linear-gradient(45deg, rgba(255,255,255,0.07) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.07) 75%), linear-gradient(45deg, rgba(255,255,255,0.07) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.07) 75%)",
-	backgroundPosition: "0 0, 8px 8px",
-	backgroundSize: "16px 16px",
-};
 
 function StickerItem({
 	item,
@@ -602,13 +599,10 @@ function StickerItem({
 	};
 
 	const preview = (
-		<div className="relative flex size-full items-center justify-center p-3">
-			{/* Neutral checkerboard so dark and light transparent artwork both read */}
-			<div
-				aria-hidden
-				className="absolute inset-0 rounded-sm"
-				style={STICKER_PREVIEW_BACKDROP}
-			/>
+		<div className="relative flex size-full items-center justify-center overflow-hidden p-3">
+			{/* Photo backdrop (dimmed) so transparent artwork stays the focal point */}
+			<CatalogPreviewScene seed={`elements:${item.id}`} />
+			<div aria-hidden className="absolute inset-0 bg-black/25" />
 			{hasImageError ? (
 				<span className="relative z-10 text-white text-center text-xs break-all">
 					{displayName}

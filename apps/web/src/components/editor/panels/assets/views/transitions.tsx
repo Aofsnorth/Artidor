@@ -304,10 +304,7 @@ const TransitionPreview = memo(function TransitionPreview({
 	);
 
 	return (
-		<div
-			className="relative mx-auto mt-2 size-full overflow-hidden rounded-sm border border-white/10 bg-zinc-950"
-			style={{ width: "80%", height: "80%" }}
-		>
+		<div className="relative w-full min-h-0 flex-1 overflow-hidden bg-zinc-950">
 			<div
 				aria-hidden
 				className="absolute inset-0 bg-cover bg-center"

@@ -19,7 +19,7 @@ import {
 	filterByCategory,
 } from "@/components/editor/panels/assets/views/category-bar";
 import { VirtualAssetGrid } from "@/components/editor/panels/assets/views/asset-grid";
-import { getPreviewBackgroundStyle } from "@/components/editor/panels/assets/views/components/procedural-preview";
+import { CatalogPreviewScene } from "@/components/editor/panels/assets/views/components/catalog-preview";
 import {
 	CatalogEmptyState,
 	CatalogSearch,
@@ -278,9 +278,9 @@ function EffectPreviewCanvas({
 						<div
 							aria-hidden="true"
 							className="absolute inset-0 z-10 flex items-end justify-start p-1.5"
-							style={getPreviewBackgroundStyle(`effects:${effectType}`)}
 						>
-							<span className="rounded bg-black/65 px-1.5 py-0.5 text-[0.58rem] font-medium text-white/85">
+							<CatalogPreviewScene seed={`effects:${effectType}`} />
+							<span className="relative z-10 rounded bg-black/65 px-1.5 py-0.5 text-[0.58rem] font-medium text-white/85">
 								{name}
 							</span>
 						</div>

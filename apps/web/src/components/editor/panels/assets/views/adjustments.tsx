@@ -22,6 +22,7 @@ import {
 	filterCatalogItems,
 } from "@/components/editor/panels/assets/views/components/catalog-search";
 import { AdvancedView } from "./advanced";
+import { CatalogPreviewScene } from "./components/catalog-preview";
 import { cn } from "@/utils/ui";
 import { useI18n } from "@/lib/i18n";
 
@@ -227,13 +228,15 @@ function AdjustmentPreview({ effectType }: { effectType: string }) {
 
 	return (
 		<div
-			className="size-full"
-			style={{
-				background:
-					"linear-gradient(135deg, #f97316 0%, #ec4899 35%, #8b5cf6 70%, #06b6d4 100%)",
-				filter: filters[effectType] ?? "none",
-			}}
-		/>
+			className="relative size-full overflow-hidden"
+			style={{ filter: filters[effectType] ?? "none" }}
+		>
+			<CatalogPreviewScene seed={`adjust:${effectType}`} />
+			<div
+				aria-hidden="true"
+				className="pointer-events-none absolute inset-0 shadow-[inset_0_0_18px_rgba(0,0,0,0.35)]"
+			/>
+		</div>
 	);
 }
 

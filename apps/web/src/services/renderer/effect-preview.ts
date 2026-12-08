@@ -110,6 +110,7 @@ type SourcePattern =
 	| "waves" // flowing colour waves (great for blur / motion)
 	| "halftone" // comic dots (great for stylize / threshold)
 	| "tiles" // geometric mosaic (great for pixelate / kaleidoscope)
+	| "greenscreen" // saturated green backdrop + person silhouette (great for chroma key)
 	| "text"; // text on a solid background (great for text effects)
 
 const SOURCE_PATTERNS: SourcePattern[] = [
@@ -128,10 +129,29 @@ const SOURCE_PATTERNS: SourcePattern[] = [
 ];
 
 function pickPatternForEffect(effectType: string): SourcePattern {
+	// Chroma key needs a green backdrop or the keyed-out region is
+	// invisible; background removal needs a clear foreground subject
+	// against a contrasting backdrop. Both are legible at a glance.
+	if (effectType === "chroma-key") {
+		return "greenscreen";
+	}
+	if (effectType === "remove-background") {
+		return "portrait";
+	}
+
+	const category = getEffectCategory(effectType);
+
 	// Text effects (glow, stroke, shadow, 3d) should be previewed on
 	// a real text source so the user sees the font, not a random pattern.
-	if (getEffectCategory(effectType) === "Text") {
+	if (category === "Text") {
 		return "text";
+	}
+
+	// Blur / light / cinematic effects grade a picture rather than a
+	// test chart, so preview them on the procedural scene instead of
+	// whichever pattern the hash happens to land on.
+	if (category === "Blur" || category === "Light" || category === "Cinematic") {
+		return "scene";
 	}
 
 	// djb2 hash — same algorithm the panel cards use elsewhere, so
@@ -527,6 +547,9 @@ class EffectPreviewService {
 				break;
 			case "tiles":
 				this.drawTilesSource({ ctx, width, height, effectType });
+				break;
+			case "greenscreen":
+				this.drawGreenscreenSource({ ctx, width, height, effectType });
 				break;
 			case "text":
 				this.drawTextSource({ ctx, width, height, effectType });
@@ -939,6 +962,68 @@ class EffectPreviewService {
 	}
 
 	/**
+	 * Greenscreen backdrop + person silhouette — the chroma-key
+	 * showcase. Deliberately ignores the per-effect palette: keying
+	 * is only legible on saturated green, so the studio colours are
+	 * fixed while the silhouette stays dark navy against them.
+	 */
+	private drawGreenscreenSource({
+		ctx,
+		width,
+		height,
+	}: {
+		ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+		width: number;
+		height: number;
+		effectType: string;
+	}): void {
+		// Saturated green backdrop with a subtle radial vignette so
+		// it reads as a lit studio backdrop, not a flat fill.
+		const backdrop = ctx.createRadialGradient(
+			width / 2,
+			height * 0.42,
+			width * 0.1,
+			width / 2,
+			height * 0.42,
+			Math.max(width, height) * 0.78,
+		);
+		backdrop.addColorStop(0, "#2bd95f");
+		backdrop.addColorStop(0.65, "#00b140");
+		backdrop.addColorStop(1, "#00802e");
+		ctx.fillStyle = backdrop;
+		ctx.fillRect(0, 0, width, height);
+
+		// Darker floor strip where the backdrop meets the floor.
+		ctx.fillStyle = "#006b27";
+		ctx.fillRect(0, height * 0.78, width, height * 0.22);
+		ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
+		ctx.fillRect(0, height * 0.78, width, 2);
+
+		// Centered person silhouette (head circle + shoulders/torso)
+		// in dark navy so the subject/keying contrast is immediate.
+		ctx.fillStyle = "#0f1e38";
+
+		// shoulders / torso, extending into the floor strip
+		ctx.beginPath();
+		ctx.moveTo(width * 0.22, height);
+		ctx.quadraticCurveTo(
+			width * 0.22,
+			height * 0.62,
+			width * 0.38,
+			height * 0.58,
+		);
+		ctx.quadraticCurveTo(width / 2, height * 0.53, width * 0.62, height * 0.58);
+		ctx.quadraticCurveTo(width * 0.78, height * 0.62, width * 0.78, height);
+		ctx.closePath();
+		ctx.fill();
+
+		// head, overlapping the shoulders so there is no neck gap
+		ctx.beginPath();
+		ctx.arc(width / 2, height * 0.38, width * 0.17, 0, Math.PI * 2);
+		ctx.fill();
+	}
+
+	/**
 	 * High-contrast noise field — best showcase for grain / noise /
 	 * halftone / threshold.
 	 */
@@ -1008,31 +1093,75 @@ class EffectPreviewService {
 		ctx.fillStyle = sky;
 		ctx.fillRect(0, 0, width, height);
 
-		// sun / moon
+		// sun / moon with a soft halo so glow/bloom effects have a
+		// bright source to spill from
 		ctx.fillStyle = colors.light;
+		ctx.globalAlpha = 0.28;
 		ctx.beginPath();
-		ctx.arc(width * 0.75, height * 0.22, width * 0.12, 0, Math.PI * 2);
+		ctx.arc(width * 0.75, height * 0.22, width * 0.2, 0, Math.PI * 2);
+		ctx.fill();
+		ctx.globalAlpha = 1;
+		ctx.beginPath();
+		ctx.arc(width * 0.75, height * 0.22, width * 0.11, 0, Math.PI * 2);
 		ctx.fill();
 
-		// mountains / ground
+		// clouds — each a cluster of overlapping ellipses
+		ctx.fillStyle = colors.light;
+		ctx.globalAlpha = 0.75;
+		const clouds: Array<[number, number, number]> = [
+			[0.2, 0.18, 0.16],
+			[0.48, 0.12, 0.12],
+			[0.68, 0.3, 0.1],
+		];
+		for (const [cloudX, cloudY, cloudScale] of clouds) {
+			const cx = width * cloudX;
+			const cy = height * cloudY;
+			const rx = width * cloudScale;
+			const ry = rx * 0.42;
+			ctx.beginPath();
+			ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+			ctx.ellipse(
+				cx - rx * 0.55,
+				cy + ry * 0.28,
+				rx * 0.62,
+				ry * 0.72,
+				0,
+				0,
+				Math.PI * 2,
+			);
+			ctx.ellipse(
+				cx + rx * 0.55,
+				cy + ry * 0.28,
+				rx * 0.68,
+				ry * 0.78,
+				0,
+				0,
+				Math.PI * 2,
+			);
+			ctx.fill();
+		}
+		ctx.globalAlpha = 1;
+
+		// distant mountains — jagged ridge polygon behind the ground
 		ctx.fillStyle = colors.bg;
+		ctx.globalAlpha = 0.72;
 		ctx.beginPath();
 		ctx.moveTo(0, height);
-		ctx.lineTo(0, height * 0.62);
-		ctx.quadraticCurveTo(
-			width * 0.35,
-			height * 0.45,
-			width * 0.6,
-			height * 0.58,
-		);
-		ctx.lineTo(width, height * 0.52);
+		ctx.lineTo(0, height * 0.68);
+		ctx.lineTo(width * 0.18, height * 0.48);
+		ctx.lineTo(width * 0.32, height * 0.62);
+		ctx.lineTo(width * 0.48, height * 0.44);
+		ctx.lineTo(width * 0.65, height * 0.6);
+		ctx.lineTo(width * 0.82, height * 0.5);
+		ctx.lineTo(width, height * 0.64);
 		ctx.lineTo(width, height);
 		ctx.closePath();
 		ctx.fill();
+		ctx.globalAlpha = 1;
 
-		// water / foreground
+		// rolling foreground / water
 		ctx.fillStyle = colors.primary;
-		ctx.globalAlpha = 0.4;
+		ctx.globalAlpha = 0.45;
 		ctx.beginPath();
 		ctx.moveTo(0, height);
 		ctx.lineTo(0, height * 0.78);
@@ -1040,6 +1169,14 @@ class EffectPreviewService {
 		ctx.lineTo(width, height);
 		ctx.closePath();
 		ctx.fill();
+
+		// ground strip anchoring the foreground, with a lit top edge
+		ctx.fillStyle = colors.bg;
+		ctx.globalAlpha = 0.85;
+		ctx.fillRect(0, height * 0.9, width, height * 0.1);
+		ctx.fillStyle = colors.light;
+		ctx.globalAlpha = 0.35;
+		ctx.fillRect(0, height * 0.9, width, 2);
 		ctx.globalAlpha = 1;
 	}
 

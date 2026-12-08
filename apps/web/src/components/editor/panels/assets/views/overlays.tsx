@@ -22,7 +22,7 @@ import {
 	CatalogSearch,
 	filterCatalogItems,
 } from "@/components/editor/panels/assets/views/components/catalog-search";
-import { getPreviewBackgroundStyle } from "@/components/editor/panels/assets/views/components/procedural-preview";
+import { CatalogPreviewScene } from "@/components/editor/panels/assets/views/components/catalog-preview";
 import { useI18n } from "@/lib/i18n";
 
 interface OverlayPreset {
@@ -650,11 +650,7 @@ function OverlayPreview({ preset }: { preset: OverlayPreset }) {
 		<div className="relative size-full overflow-hidden rounded-sm p-2">
 			<div className="absolute inset-2 overflow-hidden rounded-md border border-white/[0.08]">
 				{/* Deterministic scene plate so transparent/dark overlays stay readable */}
-				<div
-					aria-hidden="true"
-					className="absolute inset-0"
-					style={getPreviewBackgroundStyle(`overlays:${preset.id}`)}
-				/>
+				<CatalogPreviewScene seed={`overlays:${preset.id}`} />
 				<div className="absolute inset-0" style={preset.previewStyle}>
 					{preset.accentStyle && (
 						<div

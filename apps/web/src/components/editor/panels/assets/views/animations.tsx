@@ -6,7 +6,6 @@ import { PanelView } from "@/components/editor/panels/assets/views/base-panel";
 
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
-
 	ArrowDown01Icon,
 	ArrowUp01Icon,
 	RefreshIcon,
@@ -30,7 +29,10 @@ import {
 	filterByCategory,
 } from "@/components/editor/panels/assets/views/category-bar";
 import { cn } from "@/utils/ui";
-import { CatalogPreviewTitle, CatalogPreviewScene } from "./components/catalog-preview";
+import {
+	CatalogPreviewTitle,
+	CatalogPreviewScene,
+} from "./components/catalog-preview";
 import { useCatalogPreviewMotion } from "./components/use-catalog-preview";
 import { VirtualAssetGrid } from "@/components/editor/panels/assets/views/asset-grid";
 
@@ -221,7 +223,6 @@ export function AnimationsView() {
 	);
 }
 
-
 const AnimationPresetItem = memo(function AnimationPresetItem({
 	preset,
 	onApply,
@@ -263,13 +264,14 @@ const AnimationPresetItem = memo(function AnimationPresetItem({
 		>
 			<div className="asset-preview-overlay" />
 
-			<div
-				className="relative mx-auto mt-2 size-full overflow-hidden rounded-sm border border-white/10 bg-zinc-950"
-				style={{ width: "80%", height: "80%" }}
-			>
+			<div className="relative w-full min-h-0 flex-1 overflow-hidden">
 				<div
-					className="absolute inset-2 overflow-hidden rounded-sm"
-					style={{ animation: active ? `${preset.type} 2.4s ease-in-out infinite alternate` : "none" }}
+					className="absolute inset-0 overflow-hidden"
+					style={{
+						animation: active
+							? `${preset.type} 2.4s ease-in-out infinite alternate`
+							: "none",
+					}}
 				>
 					<CatalogPreviewScene seed={`motion:${preset.type}`} />
 				</div>
@@ -282,7 +284,6 @@ const AnimationPresetItem = memo(function AnimationPresetItem({
 		</div>
 	);
 });
-
 
 function presetStyleKeyframes(preset: AnimationPreset): string {
 	switch (preset.type) {
