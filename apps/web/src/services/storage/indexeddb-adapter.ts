@@ -69,16 +69,19 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 	}
 
 	/**
-	 * Runs one read/write request and settles only when the transaction
-	 * commits. `request.onsuccess` fires before the transaction is durable: a
-	 * quota failure or an abort afterwards would otherwise leave the caller
-	 * believing the write landed. Request errors still reject immediately; the
-	 * abort that usually follows is ignored by the settled guard.
+	 * Runs read/write requests on one transaction and settles only when the
+	 * transaction commits. `request.onsuccess` fires before the transaction is
+	 * durable: a quota failure or an abort afterwards would otherwise leave the
+	 * caller believing the write landed. Request errors still reject
+	 * immediately; the abort that usually follows is ignored by the settled
+	 * guard.
 	 */
-	private runWrite(
+	private runWrites(
 		db: IDBDatabase,
-		operation: (store: IDBObjectStore) => IDBRequest,
+		operations: ReadonlyArray<(store: IDBObjectStore) => IDBRequest>,
 	): Promise<void> {
+		if (operations.length === 0) return Promise.resolve();
+
 		const transaction = db.transaction([this.storeName], "readwrite");
 		const store = transaction.objectStore(this.storeName);
 
@@ -90,11 +93,6 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 				callback();
 			};
 
-			const request = operation(store);
-			request.onerror = () =>
-				settle(() =>
-					reject(request.error ?? new Error("IndexedDB write request failed")),
-				);
 			transaction.oncomplete = () => settle(resolve);
 			transaction.onerror = () =>
 				settle(() =>
@@ -108,7 +106,36 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 						transaction.error ?? new Error("IndexedDB transaction aborted"),
 					),
 				);
+
+			try {
+				for (const operation of operations) {
+					const request = operation(store);
+					request.onerror = () =>
+						settle(() =>
+							reject(
+								request.error ?? new Error("IndexedDB write request failed"),
+							),
+						);
+				}
+			} catch (error) {
+				// A synchronous throw (e.g. an uncloneable value) would otherwise
+				// let earlier queued requests commit after the caller was told
+				// the batch failed; abort so the batch stays all-or-nothing.
+				try {
+					transaction.abort();
+				} catch {
+					// Transaction already inactive.
+				}
+				settle(() => reject(error));
+			}
 		});
+	}
+
+	private runWrite(
+		db: IDBDatabase,
+		operation: (store: IDBObjectStore) => IDBRequest,
+	): Promise<void> {
+		return this.runWrites(db, [operation]);
 	}
 
 	async set(key: string, value: T): Promise<void> {
@@ -119,6 +146,45 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 	async remove(key: string): Promise<void> {
 		const db = await this.getDB();
 		await this.runWrite(db, (store) => store.delete(key));
+	}
+
+	/**
+	 * Applies puts (`entries`) and deletes (`removeKeys`) in a single
+	 * readwrite transaction, settling only when it commits — so the batch is
+	 * all-or-nothing, like `set`/`remove` are for one record. Keys are
+	 * expected to be disjoint between the two lists. An empty batch is a
+	 * no-op and opens no transaction.
+	 */
+	async batch({
+		entries = [],
+		removeKeys = [],
+	}: {
+		entries?: ReadonlyArray<{ key: string; value: T }>;
+		removeKeys?: ReadonlyArray<string>;
+	}): Promise<void> {
+		if (entries.length === 0 && removeKeys.length === 0) return;
+
+		const db = await this.getDB();
+		await this.runWrites(db, [
+			...entries.map(
+				({ key, value }) =>
+					(store: IDBObjectStore) =>
+						store.put({ id: key, ...value }),
+			),
+			...removeKeys.map((key) => (store: IDBObjectStore) => store.delete(key)),
+		]);
+	}
+
+	/** Every entry lands in one transaction; see `batch`. */
+	async setMany(
+		entries: ReadonlyArray<{ key: string; value: T }>,
+	): Promise<void> {
+		await this.batch({ entries });
+	}
+
+	/** Every key is removed in one transaction; see `batch`. */
+	async deleteMany(keys: ReadonlyArray<string>): Promise<void> {
+		await this.batch({ removeKeys: keys });
 	}
 
 	async list(): Promise<string[]> {

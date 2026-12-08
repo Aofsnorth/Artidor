@@ -144,7 +144,7 @@ async fn render_frame(
         .take()
         .ok_or_else(|| "Compositor not initialized".to_string())?;
 
-    let result = compositor.render_frame_to_bytes(&context, &frame);
+    let result = compositor.render_frame_to_bytes(&context, frame);
 
     s.context = Some(context);
     s.compositor = Some(compositor);

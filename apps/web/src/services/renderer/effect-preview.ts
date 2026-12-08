@@ -17,6 +17,17 @@ const PREVIEW_SIZE = 160;
 const MAX_CONCURRENT_RENDERS = 4;
 
 /**
+ * Main-thread time slice for dispatching queued preview jobs. Job bodies
+ * are synchronous WASM calls dispatched via microtask, so without a slice
+ * budget a full tab-open burst (170 cards) drains as one long microtask
+ * turn and starves paint/input for its whole duration — the concurrency
+ * cap alone only limits how many microtasks are enqueued at once. After
+ * ~8 ms of dispatches the pump yields to a macrotask so the browser can
+ * paint and run input between slices.
+ */
+const PREVIEW_PUMP_TIME_SLICE_MS = 8;
+
+/**
  * Bounded GPU-output cache for effect previews (request dedupe).
  *
  * Opening the Effects tab schedules one render per card; re-mounts (scroll,
@@ -85,6 +96,7 @@ export function getEffectPreviewDedupeHits(): number {
 /** Drops all cached preview bitmaps (frees GPU-backed memory). */
 export function clearEffectPreviewCache(): void {
 	effectPreviewResultCache.clear();
+	effectPreviewService.clearTestSources();
 }
 
 /**
@@ -170,6 +182,19 @@ class EffectPreviewService {
 		string,
 		OffscreenCanvas | HTMLCanvasElement
 	>();
+
+	/**
+	 * Bound on retained procedural test sources. Keyed per effect type, a
+	 * full catalog scroll previously retained one 160×160 canvas (~100 KB)
+	 * per effect (~170 effects ≈ 17 MB) for the whole tab/session lifetime.
+	 * 48 entries covers the visible working set several times over; older
+	 * sources are cheap to repaint (CPU-only) on revisit.
+	 */
+	private static readonly MAX_TEST_SOURCE_CANVASES = 48;
+
+	clearTestSources(): void {
+		this.testSourceCanvases.clear();
+	}
 	/**
 	 * Injectable source factory. Defaults to `null` (service uses its own
 	 * procedural test sources); tests set a stub returning a lightweight
@@ -206,6 +231,9 @@ class EffectPreviewService {
 	private inFlight = 0;
 	private nextRenderId = 0;
 	private idleDrainHandle: number | null = null;
+	/** End of the current dispatch time slice (performance.now() clock). */
+	private sliceDeadline = 0;
+	private continuationHandle: ReturnType<typeof setTimeout> | null = null;
 
 	readonly PREVIEW_SIZE = PREVIEW_SIZE;
 
@@ -244,14 +272,34 @@ class EffectPreviewService {
 		};
 	}
 
+	private hasDispatchableJob(includeDeferred: boolean): boolean {
+		if (this.renderQueue.length === 0) return false;
+		return includeDeferred || (this.renderQueue[0]?.priority ?? 0) <= 0;
+	}
+
+	private scheduleContinuation(includeDeferred: boolean): void {
+		if (this.continuationHandle !== null) return;
+		this.continuationHandle = setTimeout(() => {
+			this.continuationHandle = null;
+			this.pumpQueue(includeDeferred);
+		}, 0);
+	}
+
 	private pumpQueue(includeDeferred = false): void {
 		// Drain visible jobs immediately. Deferred jobs may enter the GPU queue
 		// only when an idle callback explicitly opens an idle drain.
-		while (
-			this.inFlight < MAX_CONCURRENT_RENDERS &&
-			this.renderQueue.length > 0 &&
-			(includeDeferred || (this.renderQueue[0]?.priority ?? 0) <= 0)
-		) {
+		const now = performance.now();
+		if (now >= this.sliceDeadline) {
+			this.sliceDeadline = now + PREVIEW_PUMP_TIME_SLICE_MS;
+		}
+		while (this.inFlight < MAX_CONCURRENT_RENDERS) {
+			if (!this.hasDispatchableJob(includeDeferred)) break;
+			if (performance.now() >= this.sliceDeadline) {
+				// Slice exhausted: yield to paint/input (macrotask) instead of
+				// chaining more microtask dispatches in this turn.
+				this.scheduleContinuation(includeDeferred);
+				break;
+			}
 			const job = this.renderQueue.shift();
 			if (!job) break;
 			this.runJob(job);
@@ -274,7 +322,10 @@ class EffectPreviewService {
 		};
 		const handle =
 			typeof globalThis.requestIdleCallback === "function"
-				? globalThis.requestIdleCallback(runDeferredJobs)
+				? // Timeout guarantees the drain eventually runs even under
+					// continuous playback/scroll (previously it could starve
+					// indefinitely because no timeout was passed).
+					globalThis.requestIdleCallback(runDeferredJobs, { timeout: 1000 })
 				: (setTimeout(runDeferredJobs, 16) as unknown as number);
 		this.idleDrainHandle = handle;
 	}
@@ -487,7 +538,18 @@ class EffectPreviewService {
 			effectType,
 		});
 		if (canvas) {
+			// Size-mismatch replacements refresh LRU position (delete first),
+			// then evict oldest entries past the cap.
+			this.testSourceCanvases.delete(cacheKey);
 			this.testSourceCanvases.set(cacheKey, canvas);
+			while (
+				this.testSourceCanvases.size >
+				EffectPreviewService.MAX_TEST_SOURCE_CANVASES
+			) {
+				const oldest = this.testSourceCanvases.keys().next().value;
+				if (oldest === undefined) break;
+				this.testSourceCanvases.delete(oldest);
+			}
 		}
 		return canvas;
 	}

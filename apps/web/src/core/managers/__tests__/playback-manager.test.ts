@@ -210,3 +210,40 @@ test("seek while looping re-anchors the wall clock so playback does not jump", (
 	expect(manager.getCurrentTime()).toBeGreaterThan(timeAfterSeek);
 	expect(manager.getIsPlaying()).toBe(true);
 });
+
+test("playback-update dispatches once per distinct frame time, not per rAF tick", () => {
+	const updates: number[] = [];
+	const fakeWindow = {
+		dispatchEvent: (event: Event) => {
+			if (event.type === "playback-update") {
+				updates.push((event as CustomEvent<{ time: number }>).detail.time);
+			}
+			return true;
+		},
+		addEventListener: () => undefined,
+		removeEventListener: () => undefined,
+	};
+	const windowSlot = globalThis as { window?: unknown };
+	const originalWindow = windowSlot.window;
+	windowSlot.window = fakeWindow;
+	const manager = new PlaybackManager(buildEditor());
+	try {
+		manager.seek({ time: 0 });
+		manager.play();
+		// 8 display ticks at 120Hz span 2 frame times at 30fps; the
+		// intermediate ticks round to an unchanged frame time and must
+		// not re-dispatch "playback-update".
+		advanceFrames(8, 0.25);
+		expect(updates).toEqual([0, 4_000, 8_000]);
+		expect(manager.getCurrentTime()).toBe(8_000);
+		// rAF re-registration is unconditional: playback keeps ticking.
+		expect(rafQueue.length).toBe(1);
+	} finally {
+		manager.pause();
+		if (originalWindow === undefined) {
+			delete windowSlot.window;
+		} else {
+			windowSlot.window = originalWindow;
+		}
+	}
+});

@@ -185,7 +185,7 @@ pub fn export_video(
     // Render + pipe each frame.
     for i in 0..opts.frame_count {
         let bytes = compositor
-            .render_frame_to_bytes(context, &frame_desc)
+            .render_frame_to_bytes(context, frame_desc.clone())
             .map_err(|source| ExportError::Render { frame: i, source })?;
         stdin
             .write_all(&bytes)

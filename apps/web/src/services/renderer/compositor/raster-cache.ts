@@ -19,7 +19,60 @@ type AnyOffscreen = ReturnType<typeof createOffscreenCanvas>;
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 const MAX_ENTRIES = 32;
-const cache = new Map<string, AnyOffscreen>();
+/**
+ * Byte budget for retained canvases (BGRA8: width×height×4). Entry count
+ * alone is the wrong bound when entry sizes vary by orders of magnitude:
+ * 32 full-canvas entries at 4K would pin ~1 GiB. 128 MiB matches the
+ * export frame-queue budget precedent (export-performance.ts).
+ */
+export const MAX_RASTER_CACHE_BYTES = 128 * 1024 * 1024;
+
+interface RasterCacheEntry {
+	canvas: AnyOffscreen;
+	bytes: number;
+}
+
+const cache = new Map<string, RasterCacheEntry>();
+let retainedBytes = 0;
+let cacheHits = 0;
+let cacheMisses = 0;
+let cacheEvictions = 0;
+
+export interface RasterCacheStats {
+	entries: number;
+	retainedBytes: number;
+	hits: number;
+	misses: number;
+	evictions: number;
+}
+
+export function getRasterCacheStats(): RasterCacheStats {
+	return {
+		entries: cache.size,
+		retainedBytes,
+		hits: cacheHits,
+		misses: cacheMisses,
+		evictions: cacheEvictions,
+	};
+}
+
+/** Drops every retained raster (project switch / dispose) and resets stats. */
+export function clearRasterCache(): void {
+	cache.clear();
+	retainedBytes = 0;
+	cacheHits = 0;
+	cacheMisses = 0;
+	cacheEvictions = 0;
+}
+
+function evictOldest(): void {
+	const oldest = cache.keys().next().value;
+	if (oldest === undefined) return;
+	const evicted = cache.get(oldest);
+	cache.delete(oldest);
+	if (evicted) retainedBytes -= evicted.bytes;
+	cacheEvictions += 1;
+}
 
 /**
  * Returns a cached canvas for `key`, drawing it once via `draw` on a miss.
@@ -38,11 +91,19 @@ export function getCachedRaster({
 	draw: (ctx: Ctx2D) => void;
 }): AnyOffscreen | null {
 	const existing = cache.get(key);
-	if (existing && existing.width === width && existing.height === height) {
+	if (existing && existing.canvas.width === width && existing.canvas.height === height) {
 		// Touch for LRU recency.
 		cache.delete(key);
 		cache.set(key, existing);
-		return existing;
+		cacheHits += 1;
+		return existing.canvas;
+	}
+	cacheMisses += 1;
+	if (existing) {
+		// Size mismatch for this key: drop the stale entry (bytes + position)
+		// before inserting the fresh raster.
+		cache.delete(key);
+		retainedBytes -= existing.bytes;
 	}
 
 	const canvas = createOffscreenCanvas({ width, height });
@@ -50,11 +111,16 @@ export function getCachedRaster({
 	if (!ctx) return null;
 	draw(ctx);
 
-	cache.set(key, canvas);
-	if (cache.size > MAX_ENTRIES) {
-		// Evict the oldest (first-inserted) entry.
-		const oldest = cache.keys().next().value;
-		if (oldest !== undefined) cache.delete(oldest);
+	const bytes = canvas.width * canvas.height * 4;
+	if (bytes > MAX_RASTER_CACHE_BYTES) {
+		// Single entry larger than the whole budget: serve it uncached
+		// rather than letting it flush every hot entry.
+		return canvas;
+	}
+	cache.set(key, { canvas, bytes });
+	retainedBytes += bytes;
+	while (cache.size > MAX_ENTRIES || retainedBytes > MAX_RASTER_CACHE_BYTES) {
+		evictOldest();
 	}
 	return canvas;
 }

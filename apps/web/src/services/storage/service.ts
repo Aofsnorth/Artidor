@@ -134,25 +134,45 @@ export function planSceneWrites({
 	entries,
 	previous,
 }: {
-	entries: Array<{ scene: TScene; serialized: SerializedScene }>;
+	/**
+	 * Either a pre-serialized scene or a lazy `serialize` factory. The lazy
+	 * form lets `saveProject` decide writes from identity signals alone and
+	 * only pay serialization (audio-buffer stripping, ISO formatting) for
+	 * scenes that will actually be written.
+	 */
+	entries: Array<{
+		scene: TScene;
+		serialized?: SerializedScene;
+		serialize?: () => SerializedScene;
+	}>;
 	previous?: Map<string, TrackedSceneRecord>;
 }): SceneWritePlan {
 	const writes: SceneWritePlan["writes"] = [];
 	const next = new Map<string, TrackedSceneRecord>();
 
-	entries.forEach(({ scene, serialized }, order) => {
-		const tracked = previous?.get(serialized.id);
+	entries.forEach((entry, order) => {
+		const { scene } = entry;
+		const sceneId = entry.serialized?.id ?? scene.id;
+		const updatedAt =
+			entry.serialized?.updatedAt ?? scene.updatedAt.toISOString();
+		const tracked = previous?.get(sceneId);
 
 		if (
 			tracked &&
 			tracked.source === scene &&
-			tracked.updatedAt === serialized.updatedAt &&
+			tracked.updatedAt === updatedAt &&
 			tracked.order === order
 		) {
-			next.set(serialized.id, tracked);
+			next.set(sceneId, tracked);
 			return;
 		}
 
+		const serialized = entry.serialized ?? entry.serialize?.();
+		if (!serialized) {
+			throw new Error(
+				"planSceneWrites: entry needs `serialized` or `serialize()`",
+			);
+		}
 		writes.push({ scene: serialized, order });
 		next.set(serialized.id, {
 			order,
@@ -305,6 +325,12 @@ class StorageService {
 	private trackedScenes = new Map<string, Map<string, TrackedSceneRecord>>();
 	/** Last written thumbnail data URL, per project. */
 	private trackedThumbnails = new Map<string, string>();
+	/**
+	 * Projects confirmed to have NO stored thumbnail record. Remembering
+	 * absence avoids an IndexedDB GET transaction on every autosave of a
+	 * thumbnail-less project (the common case for new projects).
+	 */
+	private knownAbsentThumbnails = new Set<string>();
 	private mediaAdapterCache = new Map<
 		string,
 		{
@@ -424,6 +450,14 @@ class StorageService {
 	}
 
 	private stripAudioBuffers({ tracks }: { tracks: SceneTracks }): SceneTracks {
+		// Fast path: most scenes have no decoded AudioBuffer payloads at
+		// all, in which case the tracks object can be serialized as-is
+		// (structured clone at write time copies it anyway) instead of
+		// cloning every track and element on every save.
+		const hasBuffer = tracks.audio.some((track) =>
+			track.elements.some((element) => "buffer" in element),
+		);
+		if (!hasBuffer) return tracks;
 		return {
 			...tracks,
 			audio: tracks.audio.map((track) => ({
@@ -452,9 +486,13 @@ class StorageService {
 		const duration =
 			project.metadata.duration ??
 			getProjectDurationFromScenes({ scenes: project.scenes });
+		// Lazy serialization: planSceneWrites decides from identity signals
+		// (same object + updatedAt + order) and only invokes `serialize` for
+		// scenes that will actually be written — unchanged scenes cost no
+		// strip/clone/ISO work on the autosave path.
 		const entries = project.scenes.map((scene) => ({
 			scene,
-			serialized: {
+			serialize: () => ({
 				id: scene.id,
 				name: scene.name,
 				isMain: scene.isMain,
@@ -462,7 +500,7 @@ class StorageService {
 				bookmarks: scene.bookmarks,
 				createdAt: scene.createdAt.toISOString(),
 				updatedAt: scene.updatedAt.toISOString(),
-			},
+			}),
 		}));
 
 		const { writes, removedSceneIds, next } = planSceneWrites({
@@ -473,20 +511,18 @@ class StorageService {
 		// Scene records first, head record second. The head is what a later read
 		// trusts, so it must never claim a state whose scene records were not
 		// committed: an interrupted save leaves the head describing the previous
-		// (complete) state rather than a scene that was never written.
-		await Promise.all([
-			...writes.map(({ scene, order }) =>
-				this.projectScenesAdapter.set(
-					getProjectSceneKey({ projectId, sceneId: scene.id }),
-					{ projectId, order, scene },
-				),
+		// (complete) state rather than a scene that was never written. All scene
+		// puts and removals share one transaction, so they commit together or
+		// not at all (and cost one transaction however many scenes changed).
+		await this.projectScenesAdapter.batch({
+			entries: writes.map(({ scene, order }) => ({
+				key: getProjectSceneKey({ projectId, sceneId: scene.id }),
+				value: { projectId, order, scene },
+			})),
+			removeKeys: removedSceneIds.map((sceneId) =>
+				getProjectSceneKey({ projectId, sceneId }),
 			),
-			...removedSceneIds.map((sceneId) =>
-				this.projectScenesAdapter.remove(
-					getProjectSceneKey({ projectId, sceneId }),
-				),
-			),
-		]);
+		});
 
 		await this.projectHeadersAdapter.set(projectId, {
 			id: projectId,
@@ -536,11 +572,14 @@ class StorageService {
 		if (!thumbnail) {
 			// Check the adapter, not the in-memory map: a fresh service instance
 			// (or a reload) has an empty map but the stored record still exists.
+			// Once absence is confirmed for this instance, skip the re-check.
 			this.trackedThumbnails.delete(projectId);
+			if (this.knownAbsentThumbnails.has(projectId)) return;
 			const stored = await this.projectThumbnailsAdapter.get(projectId);
 			if (stored) {
 				await this.projectThumbnailsAdapter.remove(projectId);
 			}
+			this.knownAbsentThumbnails.add(projectId);
 			return;
 		}
 
@@ -559,6 +598,7 @@ class StorageService {
 		// Mark only after the transaction committed, otherwise a failed write is
 		// never retried by the next save.
 		this.trackedThumbnails.set(projectId, thumbnail);
+		this.knownAbsentThumbnails.delete(projectId);
 	}
 
 	/**
@@ -811,6 +851,7 @@ class StorageService {
 	async deleteProject({ id }: { id: string }): Promise<void> {
 		this.trackedScenes.delete(id);
 		this.trackedThumbnails.delete(id);
+		this.knownAbsentThumbnails.delete(id);
 		// Close the cached media connection before dropping the cache entry so the
 		// per-project database is not left open for the rest of the tab session.
 		const cachedMediaAdapters = this.mediaAdapterCache.get(id);
@@ -983,6 +1024,7 @@ class StorageService {
 	async clearAllData(): Promise<void> {
 		this.trackedScenes.clear();
 		this.trackedThumbnails.clear();
+		this.knownAbsentThumbnails.clear();
 
 		await Promise.all([
 			this.projectsAdapter.clear(),

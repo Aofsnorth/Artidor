@@ -18,9 +18,13 @@ const LAYER_SHADER_SOURCE: &str = include_str!("shaders/layer.wgsl");
 const BLEND_SHADER_SOURCE: &str = include_str!("shaders/blend.wgsl");
 const MASK_SHADER_SOURCE: &str = include_str!("shaders/mask.wgsl");
 
-pub struct RenderFrameOptions<'a, 'surface> {
-    pub frame: &'a FrameDescriptor,
-    pub surface: &'a wgpu::Surface<'surface>,
+pub struct RenderFrameOptions<'surface> {
+    /// Owned so the frame's effect passes can be moved into the effects
+    /// pipeline instead of cloning every shader and uniform per frame.
+    /// Callers that render the same descriptor repeatedly must rebuild
+    /// (or clone) it for each call.
+    pub frame: FrameDescriptor,
+    pub surface: &'surface wgpu::Surface<'surface>,
 }
 
 pub struct Compositor {
@@ -307,7 +311,7 @@ impl Compositor {
     pub fn render_frame(
         &mut self,
         context: &GpuContext,
-        options: RenderFrameOptions<'_, '_>,
+        options: RenderFrameOptions<'_>,
     ) -> Result<(), CompositorError> {
         let frame = options.frame;
         self.texture_pool.recycle_frame();
@@ -356,9 +360,12 @@ impl Compositor {
     pub fn render_frame_to_bytes(
         &mut self,
         context: &GpuContext,
-        frame: &FrameDescriptor,
+        frame: FrameDescriptor,
     ) -> Result<Vec<u8>, CompositorError> {
-        let bytes_per_row = frame.width * 4; // BGRA = 4 bytes/pixel
+        // Captured up front: `frame` is consumed by `composite_items` below,
+        // but the readback extent still needs its dimensions afterwards.
+        let (width, height) = (frame.width, frame.height);
+        let bytes_per_row = width * 4; // BGRA = 4 bytes/pixel
         let padded_bytes_per_row = (bytes_per_row + 255) & !255; // WGPU requires 256-byte alignment
 
         self.texture_pool.recycle_frame();
@@ -377,7 +384,7 @@ impl Compositor {
         // Copy the final scene texture into a CPU-readable buffer.
         let readback_buffer = context.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("compositor-offscreen-readback"),
-            size: (padded_bytes_per_row * frame.height) as u64,
+            size: (padded_bytes_per_row * height) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -394,12 +401,12 @@ impl Compositor {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(frame.height),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: frame.width,
-                height: frame.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -438,8 +445,8 @@ impl Compositor {
         let padded_bytes = readback_buffer.slice(..).get_mapped_range();
 
         // Unpad: copy each row stripping the padding bytes.
-        let mut output = Vec::with_capacity((bytes_per_row * frame.height) as usize);
-        for row in 0..frame.height {
+        let mut output = Vec::with_capacity((bytes_per_row * height) as usize);
+        for row in 0..height {
             let start = (row * padded_bytes_per_row) as usize;
             let end = start + bytes_per_row as usize;
             output.extend_from_slice(&padded_bytes[start..end]);
@@ -463,16 +470,20 @@ impl Compositor {
         &mut self,
         context: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &FrameDescriptor,
+        frame: FrameDescriptor,
     ) -> Result<wgpu::Texture, CompositorError> {
         let (width, height) = (frame.width, frame.height);
         let mut scene =
             self.create_cleared_texture(context, encoder, width, height, frame.clear.color);
 
-        for item in &frame.items {
+        for item in frame.items {
             match item {
                 FrameItemDescriptor::Layer(layer) => {
-                    let layer_texture = self.render_layer(context, encoder, frame, layer)?;
+                    // `BlendMode` is `Copy`; capture it before `render_layer`
+                    // consumes the layer (and moves out its effect groups).
+                    let blend_mode = layer.blend_mode;
+                    let layer_texture =
+                        self.render_layer(context, encoder, width, height, layer)?;
                     // `blend_texture` acquires its target before we release
                     // anything, so the target can never alias `scene` or
                     // `layer_texture` even when the pool is nearly empty.
@@ -481,7 +492,7 @@ impl Compositor {
                         encoder,
                         &scene,
                         &layer_texture,
-                        layer.blend_mode,
+                        blend_mode,
                         width,
                         height,
                     )?;
@@ -511,8 +522,9 @@ impl Compositor {
         &mut self,
         context: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &FrameDescriptor,
-        layer: &LayerDescriptor,
+        width: u32,
+        height: u32,
+        layer: LayerDescriptor,
     ) -> Result<wgpu::Texture, CompositorError> {
         let source = self.textures.get(&layer.texture_id).ok_or_else(|| {
             CompositorError::MissingTexture {
@@ -523,20 +535,17 @@ impl Compositor {
         // Cloned so the texture-store borrow ends before `&mut self` work
         // below (the store itself is a refcount map; cloning a handle is free).
         let source_texture = source.texture().clone();
-        let mut current = self.texture_pool.acquire_texture(
-            context,
-            frame.width,
-            frame.height,
-            "compositor-layer",
-        );
+        let mut current =
+            self.texture_pool
+                .acquire_texture(context, width, height, "compositor-layer");
         self.render_source_to_texture(
             context,
             encoder,
             &source_texture,
             &current,
-            frame.width,
-            frame.height,
-            layer,
+            width,
+            height,
+            &layer,
         );
 
         if !layer.effect_pass_groups.is_empty() {
@@ -544,12 +553,11 @@ impl Compositor {
                 context,
                 encoder,
                 &current,
-                frame.width,
-                frame.height,
-                &layer.effect_pass_groups,
+                width,
+                height,
+                layer.effect_pass_groups,
             )?;
-            self.texture_pool
-                .release(frame.width, frame.height, current);
+            self.texture_pool.release(width, height, current);
             current = effected;
         }
 
@@ -566,19 +574,13 @@ impl Compositor {
                     encoder,
                     ApplyMaskFeatherOptions {
                         mask: &mask_source_texture,
-                        width: frame.width,
-                        height: frame.height,
+                        width,
+                        height,
                         feather: mask.feather,
                     },
                 )
             } else {
-                self.copy_texture(
-                    context,
-                    encoder,
-                    &mask_source_texture,
-                    frame.width,
-                    frame.height,
-                )
+                self.copy_texture(context, encoder, &mask_source_texture, width, height)
             };
             // `apply_mask` allocated its target before this point, so the
             // texture it reads (`current`) and the mask are both dead once it
@@ -590,13 +592,11 @@ impl Compositor {
                 &masked_source,
                 &mask_texture,
                 mask.inverted,
-                frame.width,
-                frame.height,
+                width,
+                height,
             );
-            self.texture_pool
-                .release(frame.width, frame.height, mask_texture);
-            self.texture_pool
-                .release(frame.width, frame.height, masked_source);
+            self.texture_pool.release(width, height, mask_texture);
+            self.texture_pool.release(width, height, masked_source);
             current = masked;
         }
 
@@ -610,7 +610,7 @@ impl Compositor {
         source: &wgpu::Texture,
         width: u32,
         height: u32,
-        effect_pass_groups: &[Vec<EffectPassDescriptor>],
+        effect_pass_groups: Vec<Vec<EffectPassDescriptor>>,
     ) -> Result<wgpu::Texture, CompositorError> {
         let mut current = self.copy_texture(context, encoder, source, width, height);
         // Split the borrow so the effects pass loop can take targets from the
@@ -990,22 +990,24 @@ impl Compositor {
     }
 }
 
-fn map_effect_passes(passes: &[EffectPassDescriptor]) -> Vec<EffectPass> {
+fn map_effect_passes(passes: Vec<EffectPassDescriptor>) -> Vec<EffectPass> {
     passes
-        .iter()
-        .map(|pass| EffectPass {
-            shader: pass.shader.clone(),
-            uniforms: pass
-                .uniforms
-                .iter()
-                .map(|(name, value)| {
-                    let uniform_value = match value {
-                        EffectUniformValueDescriptor::Number(n) => UniformValue::Number(*n),
-                        EffectUniformValueDescriptor::Vector(v) => UniformValue::Vector(v.clone()),
-                    };
-                    (name.clone(), uniform_value)
-                })
-                .collect(),
+        .into_iter()
+        .map(|pass| {
+            let EffectPassDescriptor { shader, uniforms } = pass;
+            EffectPass {
+                shader,
+                uniforms: uniforms
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let uniform_value = match value {
+                            EffectUniformValueDescriptor::Number(n) => UniformValue::Number(n),
+                            EffectUniformValueDescriptor::Vector(v) => UniformValue::Vector(v),
+                        };
+                        (name, uniform_value)
+                    })
+                    .collect(),
+            }
         })
         .collect()
 }

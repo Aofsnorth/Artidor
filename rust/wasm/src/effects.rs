@@ -7,8 +7,8 @@ use serde::Deserialize;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::gpu::{
-    import_external_image, read_external_image_source, read_serde_property, read_u32_property,
-    render_texture_to_canvas, with_gpu_runtime,
+    read_external_image_source, read_serde_property, read_u32_property, render_texture_to_canvas,
+    with_gpu_runtime,
 };
 
 struct ApplyEffectPassesOptions {
@@ -42,13 +42,10 @@ pub fn apply_effect_passes(options: JsValue) -> Result<wgpu::web_sys::OffscreenC
     } = parse_apply_effect_passes_options(options)?;
 
     with_gpu_runtime(|runtime| {
-        let source_texture = import_external_image(
-            &runtime.context,
-            &source,
-            width,
-            height,
-            "effects-input-texture",
-        );
+        // Reuses the pooled source texture when the size is unchanged (the
+        // common case for repeated preview updates) instead of allocating a
+        // fresh imported texture per call.
+        let source_texture = runtime.effects_source_texture(&source, width, height);
         let effect_passes = map_effect_passes(passes);
         let result_texture = runtime
             .effects
@@ -62,7 +59,16 @@ pub fn apply_effect_passes(options: JsValue) -> Result<wgpu::web_sys::OffscreenC
                 },
             )
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        render_texture_to_canvas(&runtime.context, &result_texture, width, height)
+        // `render_texture_to_canvas` submits its work (surface present or
+        // readback poll) before returning, so the result texture can go back
+        // to the pipeline's pool afterwards — on the error path too, where
+        // nothing was recorded against it. Without this the final pass
+        // texture was simply dropped and reallocated on the next call.
+        let rendered = render_texture_to_canvas(&runtime.context, &result_texture, width, height);
+        runtime
+            .effects
+            .release_target(result_texture, width, height);
+        rendered
     })
 }
 

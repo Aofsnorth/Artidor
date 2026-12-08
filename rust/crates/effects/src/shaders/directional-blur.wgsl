@@ -14,7 +14,15 @@ const SAMPLES: i32 = 16;
 fn fragment_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = frag_coord.xy / uniforms.resolution;
     let amount = clamp(uniforms.scalars.x, 0.0, 1.0);
-    let dir = normalize(uniforms.direction);
+    if (amount < 0.001) {
+        return textureSample(u_texture, u_sampler, uv);
+    }
+    var dir = uniforms.direction;
+    if (length(dir) < 0.0001) {
+        dir = vec2<f32>(1.0, 0.0);
+    } else {
+        dir = normalize(dir);
+    }
     let pixel_offset = dir * amount * 0.05;
 
     var accum = vec4<f32>(0.0);

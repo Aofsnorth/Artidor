@@ -278,6 +278,25 @@ function extractKeyframeName(css: string): string | null {
 	return css.match(KEYFRAME_NAME)?.[1] ?? null;
 }
 
+// previewStyle is only ever called here with fixed params, so its result is
+// stable per definition object. Cache the raw CSS module-wide so remounts
+// (category/search filtering unmounts cards) don't rebuild it per card.
+// Keyed by the definition object via WeakMap: the panel dedupes to one
+// object per type, and a replaced definition can never serve stale CSS.
+const PREVIEW_CSS_CACHE = new WeakMap<TransitionDefinition, string>();
+
+function getPreviewCss(definition: TransitionDefinition): string {
+	let css = PREVIEW_CSS_CACHE.get(definition);
+	if (css === undefined) {
+		css = definition.previewStyle({
+			duration: 1000,
+			direction: "cross",
+		});
+		PREVIEW_CSS_CACHE.set(definition, css);
+	}
+	return css;
+}
+
 const TransitionPreview = memo(function TransitionPreview({
 	definition,
 	active,
@@ -286,17 +305,24 @@ const TransitionPreview = memo(function TransitionPreview({
 	active: boolean;
 }) {
 	const id = useId().replaceAll(":", "");
-	const keyframeCss = definition.previewStyle({
-		duration: 1000,
-		direction: "cross",
-	});
-	const keyframeName = extractKeyframeName(keyframeCss);
-	const scopedName = keyframeName
-		? `${keyframeName}-${id}`
-		: `transition-preview-${id}`;
-	const scopedCss = keyframeName
-		? keyframeCss.replaceAll(keyframeName, scopedName)
-		: keyframeCss;
+	// Only build the scoped CSS when the card is active (hovered/focused and
+	// on-screen, per useCatalogPreviewMotion). Idle cards — the vast majority
+	// of ~222 — pay no previewStyle/regex/replaceAll cost and mount no
+	// <style> element; the animation below is already gated on `active`.
+	const scoped = useMemo(() => {
+		if (!active) return null;
+		const keyframeCss = getPreviewCss(definition);
+		const keyframeName = extractKeyframeName(keyframeCss);
+		const scopedName = keyframeName
+			? `${keyframeName}-${id}`
+			: `transition-preview-${id}`;
+		return {
+			scopedCss: keyframeName
+				? keyframeCss.replaceAll(keyframeName, scopedName)
+				: keyframeCss,
+			scopedName,
+		};
+	}, [active, definition, id]);
 
 	const scenes = useMemo(
 		() => getTransitionPhotoPair(definition.type),
@@ -314,14 +340,15 @@ const TransitionPreview = memo(function TransitionPreview({
 				aria-hidden
 				className="absolute inset-0 z-10 bg-cover bg-center"
 				style={{
-					animation: active
-						? `${scopedName} 2.4s ${definition.easing} infinite alternate`
-						: "none",
+					animation:
+						active && scoped
+							? `${scoped.scopedName} 2.4s ${definition.easing} infinite alternate`
+							: "none",
 					clipPath: active ? undefined : "inset(0 0 0 50%)",
 					backgroundImage: `url("${scenes.b}")`,
 				}}
 			/>
-			<style>{scopedCss}</style>
+			{active && scoped ? <style>{scoped.scopedCss}</style> : null}
 		</div>
 	);
 });

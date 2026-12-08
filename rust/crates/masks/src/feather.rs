@@ -222,9 +222,21 @@ impl MaskFeatherPipeline {
             feather,
         }: ApplyMaskFeatherOptions<'_>,
     ) -> wgpu::Texture {
+        // `f32::max` also turns a NaN feather into 0.0, so the shader
+        // never receives a NaN edge and the `<= 0` hard-edge branch is
+        // reachable. Computed once here so the SDF cap and the distance
+        // pass below agree on the same band width.
+        let feather_half = (feather / 2.0).max(0.0);
         let sdf = self
             .sdf_pipeline
-            .compute_signed_distance_field_with_encoder(context, encoder, mask, width, height);
+            .compute_signed_distance_field_with_encoder_and_feather_half(
+                context,
+                encoder,
+                mask,
+                width,
+                height,
+                feather_half,
+            );
         let output_texture = context.create_render_texture(width, height, "masks-feather-output");
         let inside_view = sdf
             .inside_texture
@@ -278,10 +290,7 @@ impl MaskFeatherPipeline {
                 "gpu-mask-distance-uniform-buffer",
                 bytemuck::bytes_of(&DistanceUniformBuffer {
                     resolution: [width as f32, height as f32],
-                    // `f32::max` also turns a NaN feather into 0.0, so the
-                    // shader never receives a NaN edge and the `<= 0`
-                    // hard-edge branch is reachable.
-                    feather_half: (feather / 2.0).max(0.0),
+                    feather_half,
                     _padding: 0.0,
                 }),
             )

@@ -16,13 +16,22 @@ struct EffectUniforms {
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let texel_size = vec2f(1.0, 1.0) / uniforms.resolution;
-    let sigma = uniforms.scalars.x;
-    let step_size = uniforms.scalars.y;
+    let sigma = max(uniforms.scalars.x, 0.0001);
+    let step_size = max(uniforms.scalars.y, 0.0001);
+
+    // The kernel is renormalized by total_weight below, so taps beyond
+    // ~3 sigma (under 0.3% of the mass) only cost samples + exp() calls.
+    // Bound the sampled range to that radius; at common sigmas this skips
+    // roughly two thirds of the 61 taps.
+    let tap_radius = i32(clamp(ceil(3.0 * sigma / step_size), 1.0, 30.0));
 
     var color = vec4f(0.0, 0.0, 0.0, 0.0);
     var total_weight = 0.0;
 
     for (var index = -30; index <= 30; index = index + 1) {
+        if (index < -tap_radius || index > tap_radius) {
+            continue;
+        }
         let position = f32(index) * step_size;
         let weight = exp(-(position * position) / (2.0 * sigma * sigma));
         let sample_uv = input.tex_coord + (texel_size * uniforms.direction * position);

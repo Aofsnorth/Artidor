@@ -456,12 +456,16 @@ async function handleExport(msg: WorkerInMessage) {
 			audioData.sampleRate,
 		);
 		for (let ch = 0; ch < audioData.numberOfChannels; ch++) {
-			// Copy into a fresh Float32Array backed by a plain ArrayBuffer to
-			// satisfy the DOM type signature (copyToChannel requires
-			// Float32Array<ArrayBuffer>, not SharedArrayBuffer-backed views).
+			// copyToChannel requires a Float32Array<ArrayBuffer> (plain
+			// ArrayBuffer, not SharedArrayBuffer-backed). Channels arriving
+			// via the consumeAudioBuffer transfer already are plain
+			// ArrayBuffers, so pass those through without an extra full-PCM
+			// copy (100+ MB on long timelines); only views backed by a
+			// SharedArrayBuffer need the defensive copy.
 			const src = audioData.channels[ch];
-			const copy = new Float32Array(src);
-			audioBuffer.copyToChannel(copy, ch);
+			const copy =
+				src.buffer instanceof ArrayBuffer ? src : new Float32Array(src);
+			audioBuffer.copyToChannel(copy as Float32Array<ArrayBuffer>, ch);
 		}
 	}
 
@@ -581,6 +585,10 @@ async function handleExport(msg: WorkerInMessage) {
 	// 500 frames and as a final summary.
 	let renderMs = 0;
 	let encodeWaitMs = 0;
+	// Time spent in videoSource.add()'s synchronous VideoFrame snapshot.
+	// Previously invisible (in neither bucket below), it could be the real
+	// per-frame cost on some adapters — measure before tuning queue depth.
+	let snapshotMs = 0;
 	const loopStart = performance.now();
 
 	// Render one frame, retrying across GPU device-loss recovery. A panicked
@@ -619,7 +627,9 @@ async function handleExport(msg: WorkerInMessage) {
 		const renderStart = performance.now();
 		await renderWithGpuRecovery(startFrame * ticksPerFrame, 0);
 		renderMs += performance.now() - renderStart;
+		const snapshotStart = performance.now();
 		queueEncode(videoSource.add(0, segmentFrameCount * frameDuration));
+		snapshotMs += performance.now() - snapshotStart;
 		self.postMessage({
 			type: "progress",
 			progress: 0.98,
@@ -677,7 +687,9 @@ async function handleExport(msg: WorkerInMessage) {
 			renderMs += performance.now() - renderStart;
 
 			// Snapshot canvas → VideoFrame → encoder (async, returns immediately)
+			const snapshotStart = performance.now();
 			queueEncode(videoSource.add(localTimeSeconds, frameDuration));
+			snapshotMs += performance.now() - snapshotStart;
 
 			// Report progress every 10 frames (reduces postMessage overhead).
 			// The last frame reports (count - 1) / count, so the loop alone can
@@ -701,6 +713,8 @@ async function handleExport(msg: WorkerInMessage) {
 					`[export-worker] frame ${localFrame}/${segmentFrameCount} | ` +
 						`${fps.toFixed(1)} fps | render ${renderMs.toFixed(0)}ms ` +
 						`(${(renderMs / localFrame).toFixed(1)}ms/f) | ` +
+						`snapshot ${snapshotMs.toFixed(0)}ms ` +
+						`(${(snapshotMs / localFrame).toFixed(1)}ms/f) | ` +
 						`encodeWait ${encodeWaitMs.toFixed(0)}ms ` +
 						`(${(encodeWaitMs / localFrame).toFixed(1)}ms/f)`,
 				);
@@ -734,6 +748,7 @@ async function handleExport(msg: WorkerInMessage) {
 			`[export-worker] DONE ${segmentFrameCount} frames${staticScene ? " (held still)" : ""} in ${(totalMs / 1000).toFixed(1)}s ` +
 				`(${((segmentFrameCount / Math.max(totalMs, 0.001)) * 1000).toFixed(1)} fps) | ` +
 				`render ${(renderMs / 1000).toFixed(1)}s | ` +
+				`snapshot ${(snapshotMs / 1000).toFixed(1)}s | ` +
 				`encodeWait ${(encodeWaitMs / 1000).toFixed(1)}s | ` +
 				`drain ${(drainMs / 1000).toFixed(1)}s`,
 		);

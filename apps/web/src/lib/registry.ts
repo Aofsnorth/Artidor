@@ -38,6 +38,11 @@ export class DefinitionRegistry<TKey extends string, TDefinition> {
 		return def;
 	}
 
+	/** Non-throwing lookup for hot paths that skip unregistered definitions. */
+	getOptional(key: TKey): TDefinition | undefined {
+		return this.definitions.get(key);
+	}
+
 	getAll(): TDefinition[] {
 		return Array.from(this.definitions.values());
 	}

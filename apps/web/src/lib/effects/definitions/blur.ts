@@ -7,6 +7,15 @@ const MAX_STEP = 4;
 const MAX_EFFECTIVE_SIGMA = MAX_SINGLE_PASS_SIGMA * MAX_STEP;
 const MAX_ITERATIONS = 8;
 
+/**
+ * Shared direction tuples for gaussian passes. Every iteration of a blur
+ * reuses these exact values and downstream code only reads uniform arrays
+ * (serialize/pack), never mutates them — sharing one frozen pair avoids a
+ * fresh [1,0]/[0,1] allocation per pass per frame.
+ */
+const DIRECTION_X = Object.freeze([1, 0]) as number[];
+const DIRECTION_Y = Object.freeze([0, 1]) as number[];
+
 export function buildGaussianBlurPasses({
 	sigmaX,
 	sigmaY,
@@ -38,7 +47,7 @@ export function buildGaussianBlurPasses({
 			uniforms: {
 				u_sigma: perPassSigmaX,
 				u_step: stepX,
-				u_direction: [1, 0],
+				u_direction: DIRECTION_X,
 			},
 		});
 		passes.push({
@@ -46,7 +55,7 @@ export function buildGaussianBlurPasses({
 			uniforms: {
 				u_sigma: perPassSigmaY,
 				u_step: stepY,
-				u_direction: [0, 1],
+				u_direction: DIRECTION_Y,
 			},
 		});
 	}
@@ -69,7 +78,13 @@ export function intensityToSigma({
 
 function parseIntensity(effectParams: Record<string, unknown>): number {
 	const raw = effectParams.intensity;
-	return typeof raw === "number" ? raw : Number.parseFloat(String(raw));
+	const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw));
+	// Sanitize like every other authored knob: missing/non-finite falls back
+	// to the param default (15) instead of propagating NaN sigma into the
+	// pass planner (which silently produced no blur), and out-of-range
+	// values clamp to the param's declared 0..100 domain.
+	if (!Number.isFinite(value)) return 15;
+	return Math.min(100, Math.max(0, value));
 }
 
 export const blurEffectDefinition: EffectDefinition = {
@@ -101,7 +116,7 @@ export const blurEffectDefinition: EffectDefinition = {
 						0.001,
 					),
 					u_step: 1,
-					u_direction: [1, 0],
+					u_direction: DIRECTION_X,
 				}),
 			},
 			{
@@ -116,7 +131,7 @@ export const blurEffectDefinition: EffectDefinition = {
 						0.001,
 					),
 					u_step: 1,
-					u_direction: [0, 1],
+					u_direction: DIRECTION_Y,
 				}),
 			},
 		],

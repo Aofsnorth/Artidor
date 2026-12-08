@@ -94,7 +94,7 @@ impl ArtidorApp {
 
         let frame_descriptor = build_frame(&self.state);
 
-        match renderer.render(&frame_descriptor) {
+        match renderer.render(frame_descriptor) {
             Ok(rendered) => {
                 if let Some(gpui::ImageSource::Render(img)) =
                     rendered_frame_to_image_source(&rendered)

@@ -117,7 +117,7 @@ impl Renderer {
         self.compositor.render_frame(
             &self.context,
             RenderFrameOptions {
-                frame: &frame,
+                frame,
                 surface: &self.surface,
             },
         )

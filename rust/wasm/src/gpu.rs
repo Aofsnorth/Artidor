@@ -13,6 +13,53 @@ pub(crate) struct GpuRuntime {
     pub(crate) context: GpuContext,
     pub(crate) effects: EffectPipeline,
     pub(crate) masks: MaskFeatherPipeline,
+    /// Pooled imported source texture for `applyEffectPasses`, keyed by its
+    /// `(width, height)`. A single entry is enough — the export renders one
+    /// effect chain at a time — and it bounds the retained memory to one
+    /// frame-sized texture. Replaced (dropping the old texture) when the
+    /// size changes.
+    pooled_effects_source_texture: RefCell<Option<(u32, u32, wgpu::Texture)>>,
+}
+
+impl GpuRuntime {
+    /// Returns a texture holding `source` at `width` x `height`, reusing the
+    /// pooled texture when it already matches that size instead of allocating
+    /// a fresh one per call (as `import_external_image` did on every
+    /// `applyEffectPasses`). On a size change the stale entry is replaced by
+    /// a newly imported texture.
+    pub(crate) fn effects_source_texture(
+        &self,
+        source: &wgpu::ExternalImageSource,
+        width: u32,
+        height: u32,
+    ) -> wgpu::Texture {
+        // Clone the handle out and drop the borrow before copying: holding a
+        // `RefCell` borrow across a wgpu call would strand it on a wasm panic
+        // (no destructors run). The clone keeps the pooled texture alive for
+        // the caller alongside the pooled entry.
+        let reusable = self
+            .pooled_effects_source_texture
+            .borrow()
+            .as_ref()
+            .filter(|(pooled_width, pooled_height, _)| {
+                *pooled_width == width && *pooled_height == height
+            })
+            .map(|(_, _, texture)| texture.clone());
+        if let Some(texture) = reusable {
+            copy_external_image_into(&self.context, source, &texture, width, height);
+            return texture;
+        }
+
+        let texture = import_external_image(
+            &self.context,
+            source,
+            width,
+            height,
+            "effects-input-texture",
+        );
+        *self.pooled_effects_source_texture.borrow_mut() = Some((width, height, texture.clone()));
+        texture
+    }
 }
 
 /// Fallback limit used before `initializeGpu` has read the real device limit.
@@ -49,6 +96,7 @@ pub async fn initialize_gpu() -> Result<(), JsValue> {
             context,
             effects,
             masks,
+            pooled_effects_source_texture: RefCell::new(None),
         }));
     });
 

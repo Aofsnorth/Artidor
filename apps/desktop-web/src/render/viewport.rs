@@ -62,7 +62,7 @@ impl ViewportRenderer {
     }
 
     /// Renders a frame descriptor to raw BGRA bytes.
-    pub fn render(&mut self, frame: &FrameDescriptor) -> Result<RenderedFrame, CompositorError> {
+    pub fn render(&mut self, frame: FrameDescriptor) -> Result<RenderedFrame, CompositorError> {
         let width = frame.width;
         let height = frame.height;
         let bytes = self

@@ -64,6 +64,15 @@ class WasmCompositor {
 	private recoveryPromise: Promise<void> | null = null;
 	/** `true` while the compositor is unusable (device lost, not yet rebuilt). */
 	private deviceLost = false;
+	/**
+	 * Consecutive failed recovery attempts. Without a cap, a deterministic
+	 * panic (or a permanently gone adapter) loops destroy/rebuild/re-upload
+	 * forever at frame rate. After this many failures in a row, recovery
+	 * stops being attempted (renders keep dropping) until an explicit
+	 * `releaseForExport()` retry or a successful rebuild resets the count.
+	 */
+	private consecutiveRecoveryFailures = 0;
+	private recoveryExhaustedNotified = false;
 	// Double-buffered texture ID sets for zero-allocation syncTextures.
 	// Each frame: fill the "next" set, diff against "retained", then swap.
 	// Both sets are reused across frames — no per-frame Set allocation.
@@ -85,7 +94,12 @@ class WasmCompositor {
 				// pinned canvas so the worker's CanvasSource keeps its identity.
 				initCompositorWithCanvas(this.pinnedCanvas);
 				this.canvas = this.pinnedCanvas;
-				this.initializedSize = null;
+				// Record the pinned canvas size so the next ensureInitialized
+				// with matching dims does not pay a redundant resizeCompositor.
+				this.initializedSize = {
+					width: this.pinnedCanvas.width,
+					height: this.pinnedCanvas.height,
+				};
 			} else {
 				initCompositor(width, height);
 				this.canvas = getCompositorCanvas();
@@ -125,7 +139,7 @@ class WasmCompositor {
 		if (!this.canvas) {
 			initCompositorWithCanvas(canvas);
 			this.canvas = canvas;
-			this.initializedSize = null;
+			this.initializedSize = { width: canvas.width, height: canvas.height };
 			return;
 		}
 
@@ -170,20 +184,35 @@ class WasmCompositor {
 	releaseForExport(): void {
 		// beginRecovery is idempotent: a recovery already in flight is reused,
 		// and a retry after a failed recovery is exactly what we want here.
+		// An explicit release is also the user's retry intent after the
+		// consecutive-failure breaker tripped, so allow recovery again.
+		this.consecutiveRecoveryFailures = 0;
+		this.recoveryExhaustedNotified = false;
 		this.beginRecovery();
 	}
 
 	syncTextures(textures: TextureUploadDescriptor[]) {
+		// While a recovery is in flight the device is dead: attempting
+		// uploads would just throw across the WASM boundary every frame
+		// (render() and ensureInitialized already guard on this state).
+		if (this.deviceLost || this.recoveryPromise) {
+			return;
+		}
 		// Double-buffer swap pattern for zero per-frame Set allocation:
-		//   - retainedTextureIdsA holds the previous frame's IDs (read-only)
 		//   - retainedTextureIdsB is cleared and filled with this frame's IDs
-		//   - After diffing, swap: A↔B so A holds the new frame's IDs.
+		//   - Swap up front so A holds the new frame's IDs even if a release
+		//     or upload below throws (a persistent error must not re-diff
+		//     and re-release the same IDs every frame)
+		//   - Releases then iterate the previous frame's set (now in B).
 		const nextIds = this.retainedTextureIdsB;
 		nextIds.clear();
 		for (const texture of textures) {
 			nextIds.add(texture.id);
 		}
-		for (const previousId of this.retainedTextureIdsA) {
+		const previousIds = this.retainedTextureIdsA;
+		this.retainedTextureIdsA = nextIds;
+		this.retainedTextureIdsB = previousIds;
+		for (const previousId of previousIds) {
 			if (!nextIds.has(previousId)) {
 				try {
 					releaseTexture(previousId);
@@ -232,13 +261,6 @@ class WasmCompositor {
 				height: texture.height,
 			});
 		}
-
-		// Swap: B (now filled with this frame's IDs) becomes the new
-		// retained set (A), and the old A becomes the buffer to clear
-		// and fill next frame (B).
-		const tmp = this.retainedTextureIdsA;
-		this.retainedTextureIdsA = nextIds;
-		this.retainedTextureIdsB = tmp;
 	}
 
 	render(frame: FrameDescriptor) {
@@ -273,6 +295,21 @@ class WasmCompositor {
 	 */
 	private beginRecovery(): Promise<void> {
 		if (this.recoveryPromise) return this.recoveryPromise;
+		if (this.consecutiveRecoveryFailures >= 3) {
+			// Circuit breaker: repeated rebuild failures (deterministic panic
+			// or a permanently gone adapter) must not loop destroy/rebuild at
+			// frame rate. Stay lost (renders drop) until an explicit
+			// releaseForExport() reset retries. Notify once per trip.
+			if (!this.recoveryExhaustedNotified) {
+				this.recoveryExhaustedNotified = true;
+				console.error(
+					"[compositor] GPU recovery exhausted after repeated failures; " +
+						"GPU path disabled until an explicit retry (export) or reload.",
+				);
+			}
+			this.deviceLost = true;
+			return Promise.resolve();
+		}
 
 		const size = this.initializedSize;
 		this.deviceLost = true;
@@ -304,6 +341,7 @@ class WasmCompositor {
 					// ensureInitialized call creates the compositor.
 					this.recoveryPromise = null;
 					this.deviceLost = false;
+					this.consecutiveRecoveryFailures = 0;
 					return;
 				}
 				// Canvas elements (HTML and Offscreen) both expose width/height,
@@ -314,11 +352,13 @@ class WasmCompositor {
 					height: this.canvas.height,
 				};
 				this.deviceLost = false;
+				this.consecutiveRecoveryFailures = 0;
 				// Clear so a later recovery (next panic, next export handover)
 				// can run — beginRecovery treats a non-null promise as in-flight.
 				this.recoveryPromise = null;
 			})
 			.catch((error) => {
+				this.consecutiveRecoveryFailures += 1;
 				console.error("[compositor] GPU recovery failed:", error);
 				// Stay lost: renders keep dropping. Clear the promise so a
 				// later beginRecovery (e.g. next export) can retry.

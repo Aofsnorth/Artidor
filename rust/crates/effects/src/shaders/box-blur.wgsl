@@ -19,8 +19,12 @@ fn fragment_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<
 
     var accum = vec4<f32>(0.0);
     var count: i32 = 0;
-    for (var x: i32 = -MAX_RADIUS; x <= MAX_RADIUS; x = x + 1) {
-        for (var y: i32 = -MAX_RADIUS; y <= MAX_RADIUS; y = y + 1) {
+    // Bound the loops by the active radius instead of always iterating the
+    // full 21x21 disc (441 iterations even at the default amount, where
+    // radius is 5). Samples outside the disc were already skipped; this
+    // removes the loop overhead too.
+    for (var x: i32 = -radius; x <= radius; x = x + 1) {
+        for (var y: i32 = -radius; y <= radius; y = y + 1) {
             if (x * x + y * y <= radius * radius) {
                 let offset = vec2<f32>(f32(x), f32(y)) * pixel;
                 accum = accum + textureSample(u_texture, u_sampler, clamp(uv + offset, vec2<f32>(0.0), vec2<f32>(1.0)));

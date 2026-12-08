@@ -917,6 +917,20 @@ impl EffectPipeline {
         Ok(output)
     }
 
+    /// Returns a texture produced by [`EffectPipeline::apply`] to this
+    /// pipeline's own target pool for reuse by a later `apply` call.
+    ///
+    /// This mirrors the release `swap` performs on the texture each pass
+    /// sampled: the pool retains it only up to its per-size cap and drops it
+    /// beyond that, so a caller that no longer needs the final output keeps
+    /// the pool at its steady-state size instead of allocating a fresh final
+    /// texture on every call. Only pair this with `apply` — textures from
+    /// [`EffectPipeline::apply_with_encoder`] belong to whatever pool that
+    /// call's `next_target` borrowed, not to this pipeline.
+    pub fn release_target(&self, texture: wgpu::Texture, width: u32, height: u32) {
+        lock(&self.targets).release(width, height, texture);
+    }
+
     /// Returns every uniform buffer the previous frame borrowed to the free
     /// list.
     ///

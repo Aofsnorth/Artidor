@@ -742,6 +742,11 @@ export class AudioManager {
 					consecutiveDroppedBufferCount += 1;
 					if (consecutiveDroppedBufferCount >= 5) {
 						const resyncStartTime = this.getPlaybackTime();
+						// The restart re-anchors at the current playhead, which is
+						// itself the correction — drop any accumulated latency
+						// compensation instead of carrying the stale offset into
+						// the restarted iterator.
+						this.playbackLatencyCompensationSeconds = 0;
 						this.clipIterators.delete(clip.id);
 						this.clipScheduleCursor.delete(clip.id);
 						void this.runClipIterator({
@@ -803,17 +808,13 @@ export class AudioManager {
 						this.unregisterClipGain({ clipId: clip.id, gain: clipGain });
 						consecutiveDroppedBufferCount += 1;
 						if (consecutiveDroppedBufferCount >= 5) {
-							const nextCompensationSeconds = Math.max(
-								this.playbackLatencyCompensationSeconds,
-								Math.min(0.25, offset + 0.01),
-							);
-							if (
-								nextCompensationSeconds >
-								this.playbackLatencyCompensationSeconds + 0.001
-							) {
-								this.playbackLatencyCompensationSeconds =
-									nextCompensationSeconds;
-							}
+							// Do not ratchet the latency compensation up here: it
+							// only ever grew (Math.max) and never decayed, so a
+							// freeze permanently delayed every later buffer. The
+							// restart re-anchors at the current playhead, which is
+							// itself the correction — reset the compensation to 0
+							// before restarting the iterator.
+							this.playbackLatencyCompensationSeconds = 0;
 							const resyncStartTime = this.getPlaybackTime();
 							this.clipIterators.delete(clip.id);
 							this.clipScheduleCursor.delete(clip.id);

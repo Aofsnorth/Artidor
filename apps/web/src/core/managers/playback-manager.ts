@@ -12,6 +12,10 @@ export class PlaybackManager {
 	private loop = false;
 	private listeners = new Set<() => void>();
 	private playbackTimer: number | null = null;
+	// Last frame time sent via "playback-update". On a 120Hz display driving
+	// a 30fps project several rAF ticks round to the same frame time; those
+	// ticks must not re-dispatch an identical update to every listener.
+	private lastDispatchedUpdateTime: number | null = null;
 	private playbackStartWallTime = 0;
 	private playbackStartTime = 0;
 	private timelineScopeBound = false;
@@ -247,7 +251,12 @@ export class PlaybackManager {
 		}
 
 		this.currentTime = newTime;
-		this.dispatchUpdateEvent(newTime);
+		// Only a changed frame time is news to "playback-update" listeners.
+		// The rAF re-registration below stays unconditional so the tick
+		// cadence (and therefore frame timing) is unaffected.
+		if (newTime !== this.lastDispatchedUpdateTime) {
+			this.dispatchUpdateEvent(newTime);
+		}
 		if (this.isPlaying) this.playbackTimer = requestAnimationFrame(this.updateTime);
 	};
 
@@ -276,6 +285,10 @@ export class PlaybackManager {
 	}
 
 	private dispatchUpdateEvent(time: number): void {
+		// Bookkeeping lives here (not only in updateTime) so the scrub-end
+		// dispatch in setScrubbing also counts as the last dispatched time.
+		// Seek/scrub seeks go through dispatchSeekEvent and are unaffected.
+		this.lastDispatchedUpdateTime = time;
 		if (typeof window === "undefined") {
 			return;
 		}

@@ -283,3 +283,39 @@ test("R11 same current gain still refreshes changed future keyframes", () => {
 	expect(clip.timelineElement).toBe(next);
 	expect(node.gain.events.find((e) => e.kind === "ramp" && Math.abs(e.time - 12) < 0.001)?.value).toBeCloseTo(0.1);
 });
+
+test("late-buffer resync resets latency compensation instead of ratcheting it", async () => {
+	const f = fixture();
+	const clip = clipFor();
+	f.clock.currentTime = 12;
+	// Compensation accumulated earlier in the session (the old code only
+	// ever raised it via Math.max and never decayed it). The playhead is
+	// at 2s, so buffers timestamped at 0 are grossly late and all drop.
+	f.state.playbackLatencyCompensationSeconds = 0.2;
+	let sinkCalls = 0;
+	async function* lateBuffers() {
+		for (let i = 0; i < 5; i++) yield { buffer, timestamp: 0 };
+	}
+	async function* pastEndBuffers() {
+		// Past the clip end: the restarted iterator stops immediately.
+		yield { buffer, timestamp: 999 };
+	}
+	const sink = {
+		buffers: () => {
+			sinkCalls += 1;
+			return sinkCalls === 1 ? lateBuffers() : pastEndBuffers();
+		},
+	};
+	Object.defineProperty(f.manager, "getAudioSink", {
+		value: () => Promise.resolve(sink),
+	});
+	await f.state.runClipIterator({
+		clip,
+		startTime: 0,
+		sessionId: f.state.playbackSessionId,
+	});
+	// The resync restart is fire-and-forget; flush microtasks so it runs.
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(sinkCalls).toBe(2);
+	expect(f.state.playbackLatencyCompensationSeconds).toBe(0);
+});

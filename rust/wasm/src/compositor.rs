@@ -258,36 +258,31 @@ pub fn render_frame(options: JsValue) -> Result<(), JsValue> {
         // reconfigured 36,000 times over ten minutes for nothing. Errors are
         // folded into `result` (not `?`) so the runtime is always restored to
         // the cell below, even when configuration fails.
-        let result = if runtime.configured_size != Some((frame.width, frame.height)) {
-            gpu_runtime
+        // `frame` is moved into the compositor below (it consumes the
+        // descriptor's effect passes by value), so configuration happens
+        // first and the frame is rendered exactly once here.
+        let mut result: Result<(), JsValue> = Ok(());
+        if runtime.configured_size != Some((frame.width, frame.height)) {
+            result = gpu_runtime
                 .context
                 .configure_surface(&runtime.surface, frame.width, frame.height)
-                .map_err(|error| JsValue::from_str(&error.to_string()))
-                .and_then(|()| {
-                    runtime.configured_size = Some((frame.width, frame.height));
-                    runtime
-                        .compositor
-                        .render_frame(
-                            &gpu_runtime.context,
-                            RenderFrameOptions {
-                                frame: &frame,
-                                surface: &runtime.surface,
-                            },
-                        )
-                        .map_err(|error| JsValue::from_str(&error.to_string()))
-                })
-        } else {
-            runtime
+                .map_err(|error| JsValue::from_str(&error.to_string()));
+            if result.is_ok() {
+                runtime.configured_size = Some((frame.width, frame.height));
+            }
+        }
+        if result.is_ok() {
+            result = runtime
                 .compositor
                 .render_frame(
                     &gpu_runtime.context,
                     RenderFrameOptions {
-                        frame: &frame,
+                        frame,
                         surface: &runtime.surface,
                     },
                 )
-                .map_err(|error| JsValue::from_str(&error.to_string()))
-        };
+                .map_err(|error| JsValue::from_str(&error.to_string()));
+        }
         cell.replace(Some(runtime));
         result
     });

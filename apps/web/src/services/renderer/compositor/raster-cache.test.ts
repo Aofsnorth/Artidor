@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { getCachedRaster, paramValuesKey } from "./raster-cache";
+import {
+	clearRasterCache,
+	getCachedRaster,
+	getRasterCacheStats,
+	MAX_RASTER_CACHE_BYTES,
+	paramValuesKey,
+} from "./raster-cache";
 
 type StubContext = { draw: () => void };
 
@@ -122,5 +128,21 @@ describe("getCachedRaster", () => {
 			refetched,
 		);
 		expect(liveDrawCount - before).toBe(34);
+	});
+
+	it("bounds retained BYTES, not just entry count, at full-canvas sizes", () => {
+		clearRasterCache();
+		// 1920x1080 RGBA = ~7.9 MiB per entry; the 128 MiB byte budget holds
+		// 16, far below the 32-entry cap (which alone would pin ~253 MiB at
+		// 1080p and ~1 GiB at 4K).
+		for (let i = 0; i < 24; i++) {
+			getCachedRaster({ key: `big:${i}`, width: 1920, height: 1080, draw });
+		}
+		const stats = getRasterCacheStats();
+		expect(stats.retainedBytes).toBeLessThanOrEqual(MAX_RASTER_CACHE_BYTES);
+		expect(stats.entries).toBeLessThanOrEqual(16);
+		expect(stats.entries).toBeGreaterThan(0);
+		expect(stats.evictions).toBeGreaterThan(0);
+		clearRasterCache();
 	});
 });

@@ -14,6 +14,9 @@ const SAMPLES: i32 = 16;
 fn fragment_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = frag_coord.xy / uniforms.resolution;
     let amount = clamp(uniforms.scalars.x, 0.0, 1.0);
+    if (amount < 0.001) {
+        return textureSample(u_texture, u_sampler, uv);
+    }
     let center = vec2<f32>(0.5, 0.5);
     let d = uv - center;
     let radius = length(d);

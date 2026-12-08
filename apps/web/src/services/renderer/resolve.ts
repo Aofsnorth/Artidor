@@ -128,30 +128,31 @@ function resolveEffectPassGroups({
 	width: number;
 	height: number;
 }): EffectPass[][] {
-	return (
-		(effects ?? [])
-			// Skip effects whose type is not registered (stale project data, removed
-			// plugin). The graphics path falls back to a default definition and the
-			// param-update path leaves unknown types untouched, so throwing here and
-			// failing the whole export would be inconsistent — a normal editor skips
-			// the unknown effect and renders the rest.
-			.filter((effect) => effect.enabled && effectsRegistry.has(effect.type))
-			.map((effect) => {
-				const resolvedParams = resolveEffectParamsAtTime({
-					effect,
-					animations,
-					localTime,
-				});
-				const definition = effectsRegistry.get(effect.type);
-				return resolveEffectPasses({
-					definition,
-					effectParams: resolvedParams,
-					width,
-					height,
-					localTime,
-				});
-			})
-	);
+	return (effects ?? []).flatMap((effect) => {
+		// Skip effects whose type is not registered (stale project data, removed
+		// plugin). The graphics path falls back to a default definition and the
+		// param-update path leaves unknown types untouched, so throwing here and
+		// failing the whole export would be inconsistent — a normal editor skips
+		// the unknown effect and renders the rest. One map lookup per effect
+		// (getOptional) instead of has()+get() on this per-frame path.
+		if (!effect.enabled) return [];
+		const definition = effectsRegistry.getOptional(effect.type);
+		if (!definition) return [];
+		const resolvedParams = resolveEffectParamsAtTime({
+			effect,
+			animations,
+			localTime,
+		});
+		return [
+			resolveEffectPasses({
+				definition,
+				effectParams: resolvedParams,
+				width,
+				height,
+				localTime,
+			}),
+		];
+	});
 }
 
 function resolveVisualState({
@@ -311,6 +312,15 @@ async function resolveImageNode({
 	node: ImageNode;
 	context: ResolveContext;
 }): Promise<ResolvedVisualSourceNodeState | null> {
+	// Window-check BEFORE loading the source (mirrors VideoNode): the scene
+	// tree contains every element regardless of the playhead, so loading
+	// here would fetch/decode/LRU-touch images that are not on screen at
+	// this frame — with >12 distinct images the small source cache thrashes
+	// every frame. resolveVisualState re-checks cheaply for active clips.
+	const clipTime = context.time - node.params.timeOffset;
+	if (clipTime < 0 || clipTime >= node.params.duration) {
+		return null;
+	}
 	// Full exports should decode images up to the project canvas size so
 	// vector / SVG sources have enough resolution; preview already sets
 	// a tighter maxSourceSize in the scene builder.
@@ -346,6 +356,12 @@ async function resolveStickerNode({
 	node: StickerNode;
 	context: ResolveContext;
 }): Promise<ResolvedVisualSourceNodeState | null> {
+	// Window-check before loading (see resolveImageNode): off-screen
+	// stickers must not touch the decode cache every frame.
+	const clipTime = context.time - node.params.timeOffset;
+	if (clipTime < 0 || clipTime >= node.params.duration) {
+		return null;
+	}
 	const source = await loadStickerSource({
 		stickerId: node.params.stickerId,
 		intrinsicWidth: node.params.intrinsicWidth,
@@ -545,14 +561,15 @@ async function resolveBackdropSource({
 }
 
 /**
- * MediaIds with a currently-live video/image clip at `time` — i.e. clips
- * whose [timeOffset, timeOffset + duration) window contains this frame.
- * Used to keep lookahead pre-warm away from busy decoders.
+ * MediaIds with a currently-live video clip at `time` — i.e. clips whose
+ * [timeOffset, timeOffset + duration) window contains this frame. Used to
+ * keep lookahead pre-warm away from busy decoders (the only consumer is
+ * the VideoNode pre-warm gate, so image nodes are not collected).
  */
 function collectLiveMediaIds(node: AnyBaseNode, time: number): Set<string> {
 	const live = new Set<string>();
 	const visit = (current: AnyBaseNode) => {
-		if (current instanceof VideoNode || current instanceof ImageNode) {
+		if (current instanceof VideoNode) {
 			const clipTime = time - current.params.timeOffset;
 			if (clipTime >= 0 && clipTime < current.params.duration) {
 				live.add(current.params.mediaId);
@@ -586,10 +603,10 @@ export function resolveEffectLayerNode({
 	});
 	// An unregistered effect type (stale project, removed plugin) contributes
 	// no passes instead of throwing and failing the entire export.
-	if (!effectsRegistry.has(node.params.effectType)) {
+	const definition = effectsRegistry.getOptional(node.params.effectType);
+	if (!definition) {
 		return null;
 	}
-	const definition = effectsRegistry.get(node.params.effectType);
 	const passes = resolveEffectPasses({
 		definition,
 		effectParams: node.params.effectParams,
